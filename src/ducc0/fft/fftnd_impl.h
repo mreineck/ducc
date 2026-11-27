@@ -1090,35 +1090,10 @@ struct ExecDcst
     }
   };
 
-/* r2c and c2r along one axis. Lines are gathered into buffers as in
-   general_nd (SIMD over lv lines, at a critical stride in L2-sized tiles),
-   and the halfcomplex <-> complex repacking happens in the buffers, so that
-   the copies use the fast paths of copy_input/copy_output. The data buffer of
-   a group holds the real line (len) followed by the complex line (lenc). */
-template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void general_r2c_c2r(
-  const cfmav<Tin> &in, const vfmav<Tout> &out, size_t axis, bool forward, T fct,
-  size_t nthreads)
-  {
-  size_t nth1d = (in.ndim()==1) ? nthreads : 1;
-  size_t len = r2c ? in.shape(axis) : out.shape(axis), lenc=len/2+1;
-  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1);
-  auto work = [&](Scheduler &sched) {
-    constexpr auto vlen = fft1d_max_simdlen<T>;
-    constexpr size_t nmax = 64, cacheline = 64;
-    size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
-    bool critstride = (((in.stride(axis)*sizeof(Tin))&4095)==0)
-                   || (((out.stride(axis)*sizeof(Tout))&4095)==0);
-    bool nostride = (in.stride(axis)==1) && (out.stride(axis)==1);
-    size_t arraybytes = sizeof(Tin)*in.size() + sizeof(Tout)*out.size();
-    size_t tile = critstride_tile(sizeof(T)*len, sched.num_threads()>1, arraybytes);
-    size_t n_bunch = critstride ? max<size_t>(16, min(nmax, tile/(sizeof(T)*len)))/vlen*vlen
-                   : (nostride || (sizeof(T)*vlen>16) || !large_l1()) ? vlen  // see general_nd
-                   : vlen*max<size_t>(1, cacheline/(sizeof(T)*vlen));
-    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, plan->bufsize(), (n_bunch+vlen-1)/vlen, false);
-    multi_iter<nmax> it(in, out, axis, sched.num_threads(), sched.thread_num());
-    // one bunch of n_bunch lines, or one group of lv lines (lv=1: a single line)
-    auto lines = [&](auto lvc) -> bool
+    template<bool r2c, typename T, typename Tin, typename Tout, typename Tplan, typename Titer, typename Tlvc> bool lines(const cfmav<Tin> &in, const vfmav<Tout> &out, Tplan &plan, bool forward, T fct, Tlvc lvc, TmpStorage<T,T> &storage, Titer &it, size_t len, size_t n_bunch, size_t nthreads)
       {
+  size_t nth1d = (in.ndim()==1) ? nthreads : 1;
+      constexpr auto vlen = fft1d_max_simdlen<T>;
       constexpr size_t lv = decltype(lvc)::value;
       if constexpr ((lv==0) || ((lv>1) && !simd_exists<T,lv>)) return false;
       else
@@ -1175,15 +1150,102 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
           }
         return true;
         }
-      };
+      }
+
+/* r2c and c2r along one axis. Lines are gathered into buffers as in
+   general_nd (SIMD over lv lines, at a critical stride in L2-sized tiles),
+   and the halfcomplex <-> complex repacking happens in the buffers, so that
+   the copies use the fast paths of copy_input/copy_output. The data buffer of
+   a group holds the real line (len) followed by the complex line (lenc). */
+template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void general_r2c_c2r(
+  const cfmav<Tin> &in, const vfmav<Tout> &out, size_t axis, bool forward, T fct,
+  size_t nthreads)
+  {
+  size_t nth1d = (in.ndim()==1) ? nthreads : 1;
+  size_t len = r2c ? in.shape(axis) : out.shape(axis), lenc=len/2+1;
+  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1);
+  auto work = [&](Scheduler &sched) {
+    constexpr auto vlen = fft1d_max_simdlen<T>;
+    constexpr size_t nmax = 64, cacheline = 64;
+    size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
+    bool critstride = (((in.stride(axis)*sizeof(Tin))&4095)==0)
+                   || (((out.stride(axis)*sizeof(Tout))&4095)==0);
+    bool nostride = (in.stride(axis)==1) && (out.stride(axis)==1);
+    size_t arraybytes = sizeof(Tin)*in.size() + sizeof(Tout)*out.size();
+    size_t tile = critstride_tile(sizeof(T)*len, sched.num_threads()>1, arraybytes);
+    size_t n_bunch = critstride ? max<size_t>(16, min(nmax, tile/(sizeof(T)*len)))/vlen*vlen
+                   : (nostride || (sizeof(T)*vlen>16) || !large_l1()) ? vlen  // see general_nd
+                   : vlen*max<size_t>(1, cacheline/(sizeof(T)*vlen));
+    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, plan->bufsize(), (n_bunch+vlen-1)/vlen, false);
+    multi_iter<nmax> it(in, out, axis, sched.num_threads(), sched.thread_num());
+    // one bunch of n_bunch lines, or one group of lv lines (lv=1: a single line)
+    //auto lines = [&](auto lvc) -> bool
+      //{
+      //constexpr size_t lv = decltype(lvc)::value;
+      //if constexpr ((lv==0) || ((lv>1) && !simd_exists<T,lv>)) return false;
+      //else
+        //{
+        //using T2 = typename conditional_t<(lv>1), add_vec<T,lv>, type_identity<T>>::type;
+        //if ((lv>1) && (it.remaining()<lv)) return false;
+        //TmpStorage2<T2,T,T> st(storage);
+        //T2 *dbuf=st.dataBuf(), *tbuf=st.transformBuf();
+        //size_t dstr=st.data_stride(), n = ((lv==vlen) && (it.remaining()>=n_bunch)) ? n_bunch : lv, nvec=n/lv;
+        //auto cbuf = reinterpret_cast<Cmplx<T2> *>(dbuf+len+(len&1));
+        //it.advance(n);
+        //if constexpr (r2c)
+          //{
+          //if constexpr (lv==1)  // a single contiguous line: repack straight into the array
+            //if (it.stride_out()==1) cbuf = &out.raw(it.oofs(0));
+          //copy_input(it, in, dbuf, nvec, dstr);
+          //for (size_t k=0; k<nvec; ++k)
+            //{
+            //auto res = plan->exec(dbuf+k*dstr, tbuf, fct, true, nth1d);
+            //auto cb = cbuf+k*(dstr/2);
+            //cb[0].Set(res[0], T2(0));
+            //size_t i=1, ii=1;
+            //if (forward)
+              //for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i], res[i+1]);
+            //else
+              //for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i], -res[i+1]);
+            //if (i<len) cb[ii].Set(res[i], T2(0));
+            //}
+          //copy_output(it, cbuf, out, nvec, dstr/2);
+          //}
+        //else
+          //{
+          //const Cmplx<T2> *cin = cbuf;  // a single contiguous line: repack straight from the array
+          //if constexpr (lv==1)
+            //if (it.stride_in()==1) cin = &in.raw(it.iofs(0));
+          //if (cin==cbuf) copy_input(it, in, cbuf, nvec, dstr/2);
+          //for (size_t k=0; k<nvec; ++k)
+            //{
+            //auto cb = cin+k*(dstr/2);
+            //auto db = dbuf+k*dstr;
+            //db[0] = cb[0].r;
+            //size_t i=1, ii=1;
+            //if (forward)
+              //for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r; db[i+1]=-cb[ii].i; }
+            //else
+              //for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r; db[i+1]=cb[ii].i; }
+            //if (i<len) db[i] = cb[ii].r;
+            //if (nvec==1)  // copy the result out from wherever the plan left it
+              //dbuf = plan->exec(db, tbuf, fct, false, nth1d);
+            //else
+              //plan->exec_copyback(db, tbuf, fct, false, nth1d);
+            //}
+          //copy_output(it, dbuf, out, nvec, dstr);
+          //}
+        //return true;
+        //}
+      //};
     while (it.remaining()>0)
       {
 #ifndef DUCC0_NO_SIMD
-      if (lines(integral_constant<size_t,vlen>())) continue;
-      if (lines(integral_constant<size_t,vlen/2>())) continue;
-      if (lines(integral_constant<size_t,vlen/4>())) continue;
+      if (lines<r2c>(in, out, plan, forward, fct, integral_constant<size_t,vlen>(), storage, it, len, n_bunch, nthreads)) continue;
+      if (lines<r2c>(in, out, plan, forward, fct, integral_constant<size_t,vlen/2>(), storage, it, len, n_bunch, nthreads)) continue;
+      if (lines<r2c>(in, out, plan, forward, fct, integral_constant<size_t,vlen/4>(), storage, it, len, n_bunch, nthreads)) continue;
 #endif
-      lines(integral_constant<size_t,1>());
+      lines<r2c>(in, out, plan, forward, fct, integral_constant<size_t,1>(), storage, it, len, n_bunch, nthreads);
       }
     };
   execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>), std::ref(work));
