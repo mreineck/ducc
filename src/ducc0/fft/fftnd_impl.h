@@ -253,18 +253,20 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false)
 
 /* Lines at a critical stride (a multiple of 4 KB apart) are gathered in tiles,
    so that the input is read in long contiguous pieces. Returns the tile size
-   in bytes for lines of linebytes bytes: the L2 size (per core); with
-   several threads and an array that fits into the last-level cache a quarter of
-   that, so that the tiles do not push the array out. With a large L1 (Apple M:
-   128 KB) half of it, if that still holds 16 lines: the gathered lines then
-   stay in L1 (measured on an M4: c2c f64 256^2 1.5x faster than with L2 tiles;
-   with the 32 KB L1 of Zen 4 the L2 tiles were faster for all lengths). */
+   in bytes for lines of linebytes bytes. An array larger than the last-level
+   cache is read from memory: then as many lines as possible (the caller's
+   maximum), i.e. the longest pieces (7840U, 16384^2 f32 axis 0: 2.5-4x faster
+   than 16 lines). Otherwise the L2 size (per core); with several threads a
+   quarter of that, so that the tiles do not push the array out. With a large
+   L1 (Apple M: 128 KB) half of it, if that still holds 16 lines: the gathered
+   lines then stay in L1. */
 bool large_l1() { return cache_info().l1>=(size_t(128)<<10); }
 size_t critstride_tile(size_t linebytes, bool multithreaded, size_t arraybytes)
   {
   const auto &c = cache_info();
+  if (arraybytes>c.llc) return ~size_t(0);
   if (large_l1() && (c.l1/2>=16*linebytes)) return c.l1/2;
-  return (multithreaded && (arraybytes<=c.llc)) ? c.l2/4 : c.l2;
+  return multithreaded ? c.l2/4 : c.l2;
   }
 
 template<size_t N> class multi_iter
