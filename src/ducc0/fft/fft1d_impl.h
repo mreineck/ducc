@@ -86,6 +86,19 @@ namespace detail_fft {
 
 using namespace std;
 
+/* Everything inside "#if DUCC0_CPP17_WORKAROUNDS" can be removed once we
+   switch to C++20. */
+#if defined(_MSVC_LANG)
+#define DUCC0_CPLUSPLUS _MSVC_LANG
+#else
+#define DUCC0_CPLUSPLUS __cplusplus
+#endif
+#if DUCC0_CPLUSPLUS < 202002L
+#define DUCC0_CPP17_WORKAROUNDS 1
+#else
+#define DUCC0_CPP17_WORKAROUNDS 0
+#endif
+
 template<class T> struct type_identity { using type = T; };
 template< class T> using type_identity_t = typename type_identity<T>::type;
 
@@ -275,16 +288,6 @@ constexpr bool ct_isprime(size_t n)
   return n>1;
   }
 
-// horrible hack for MSVC, see https://stackoverflow.com/questions/37034020/why-constexpr-is-not-evaluated-at-compile-time-msvc-2015
-#define COMPILE_TIME(value) ((decltype(value))CompileTime<decltype(value), value>::ValueHolder::VALUE)
-template<typename T, T Value>
-struct CompileTime
-{
-    enum class ValueHolder : T
-    {
-        VALUE = Value
-    };
-};
 // first factor R1 of the split R=R1*R2 used by the codelet
 constexpr size_t ct_split(size_t n)
   {
@@ -343,7 +346,11 @@ template<size_t R, bool fwd, typename Tfs, typename V>
     { C t=x[0]; x[0]=t+x[1]; x[1]=t-x[1]; }
   else if constexpr (ct_isprime(R))  // Singleton's algorithm
     {
+#if DUCC0_CPP17_WORKAROUNDS
+    static constexpr size_t h=(R-1)/2;  // hack for MSVC
+#else
     constexpr size_t h=(R-1)/2;
+#endif
     constexpr auto cs = ct_singleton<R,Tfs>();
     array<C,h> t, d;
     static_for<h>([&](auto j) DUCC0_LAMBDA_INLINE{ t[j]=x[j+1]+x[R-1-j]; d[j]=x[j+1]-x[R-1-j]; });
@@ -362,8 +369,11 @@ template<size_t R, bool fwd, typename Tfs, typename V>
     }
   else  // Cooley-Tukey, R = R1*R2
     {
-    constexpr size_t R1=COMPILE_TIME(ct_split(R));
-    constexpr size_t R2=COMPILE_TIME(R/R1);
+#if DUCC0_CPP17_WORKAROUNDS
+    static constexpr size_t R1=ct_split(R), R2=R/R1;  // hack for MSVC
+#else
+    constexpr size_t R1=ct_split(R), R2=R/R1;
+#endif
     array<C,R> t;
     static_for<R2>([&](auto n2) DUCC0_LAMBDA_INLINE
       {
@@ -371,7 +381,12 @@ template<size_t R, bool fwd, typename Tfs, typename V>
       static_for<R1>([&](auto n1) DUCC0_LAMBDA_INLINE{ y[n1]=x[n1*R2+n2]; });
       dft<R1,fwd,Tfs>(y);
       static_for<R1>([&](auto k1) DUCC0_LAMBDA_INLINE
+#if DUCC0_CPP17_WORKAROUNDS
+        // Hack for MSVC
+        { t[n2*R1+k1]=twmul<remove_reference_t<decltype(n2)>::value*decltype(k1)::value,R,fwd,Tfs>(y[k1]); });
+#else
         { t[n2*R1+k1]=twmul<decltype(n2)::value*decltype(k1)::value,R,fwd,Tfs>(y[k1]); });
+#endif
       });
     static_for<R1>([&](auto k1) DUCC0_LAMBDA_INLINE
       {
@@ -415,11 +430,14 @@ template<bool fwd, typename Tfs, typename C, size_t M>
     });
   }
 
+#if DUCC0_CPP17_WORKAROUNDS && (defined(__GNUC__) || defined(__clang__))
+// C++17 has no templated lambdas, so shuf() needs this helper
 template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE auto shuf_impl (const Tfv &a, const Tfv &b, index_sequence<P...>)
   {
   typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
   return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...));
   }
+#endif
 /* Lane shuffles on SIMD types: lane P of the result is lane F(P) of the
    concatenation of a and b. The index patterns are constexpr functions, not
    lambdas, because clang does not accept constants of an enclosing lambda
@@ -427,11 +445,14 @@ template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE auto shuf_impl (
 template<auto F, typename Tfv> DUCC0_ALWAYS_INLINE Tfv shuf(const Tfv &a, const Tfv &b)
   {
 #if defined(__GNUC__) || defined(__clang__)
-  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
+#if DUCC0_CPP17_WORKAROUNDS
   return shuf_impl<F>(a, b, make_index_sequence<Tfv::size()>());
-//  return [&]<size_t... P>(index_sequence<P...>)
-//    { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
-//    (make_index_sequence<Tfv::size()>());
+#else
+  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
+  return [&]<size_t... P>(index_sequence<P...>)
+    { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
+    (make_index_sequence<Tfv::size()>());
+#endif
 #else
   constexpr size_t n = Tfv::size();
   Tfv res;
