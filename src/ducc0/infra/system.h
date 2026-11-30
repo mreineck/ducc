@@ -63,7 +63,11 @@ namespace detail_system {
     (Linux: sysfs, else sysconf; macOS: sysctl; elsewhere, and for values the
     OS does not report, those of a Zen 4 core: 32 KB, 1 MB, 16 MB).
     \a l2 is the share of one core if several cores share the L2 (Apple M),
-    \a llc the total size of the last level (L3, or the L2 if there is none). */
+    \a llc the total size of the last level (L3, or the L2 if there is none).
+    On hybrid CPUs these are the values of one kind of core only: on Linux of
+    cpu0 (assuming that this is a performance core on Intel), on macOS of the
+    performance cores. We do not tune for other core types (e.g., Intel
+    E-cores). */
 struct CacheInfo { size_t l1, l2, llc; };
 const CacheInfo &cache_info();
 
