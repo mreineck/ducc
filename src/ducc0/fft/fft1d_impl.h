@@ -274,6 +274,17 @@ constexpr bool ct_isprime(size_t n)
   for (size_t d=2; d*d<=n; ++d) if (n%d==0) return false;
   return n>1;
   }
+
+// horrible hack for MSVC, see https://stackoverflow.com/questions/37034020/why-constexpr-is-not-evaluated-at-compile-time-msvc-2015
+#define COMPILE_TIME(value) ((decltype(value))CompileTime<decltype(value), value>::ValueHolder::VALUE)
+template<typename T, T Value>
+struct CompileTime
+{
+    enum class ValueHolder : T
+    {
+        VALUE = Value
+    };
+};
 // first factor R1 of the split R=R1*R2 used by the codelet
 constexpr size_t ct_split(size_t n)
   {
@@ -351,7 +362,8 @@ template<size_t R, bool fwd, typename Tfs, typename V>
     }
   else  // Cooley-Tukey, R = R1*R2
     {
-    constexpr size_t R1=ct_split(R), R2=R/R1;
+    constexpr size_t R1=COMPILE_TIME(ct_split(R));
+    constexpr size_t R2=COMPILE_TIME(R/R1);
     array<C,R> t;
     static_for<R2>([&](auto n2) DUCC0_LAMBDA_INLINE
       {
