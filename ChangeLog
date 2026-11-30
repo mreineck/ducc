@@ -1,3 +1,32 @@
+- fft (contributed by Philipp Arras):
+  - (all timings are geometric means relative to 0.42.0 with 1 and 8 threads
+    on a Ryzen 7 7840U (Zen 4, AVX-512))
+  - 1-D transforms are considerably faster: c2c 0.51 (single precision) / 0.69
+    (double precision) of the previous time, r2c and c2r 0.58 / 0.70, DCT and
+    DST 0.50 / 0.63; prime lengths up to 8x faster (e.g. N=65537). On a Ryzen 9
+    9900X3D (Zen 5) the gains are similar (c2c 0.44 / 0.63).
+  - The radix passes are generated at compile time from codelets up to
+    radix 13 (complex and real), a single transform uses all SIMD lanes,
+    prime lengths use Rader's algorithm, transforms of scalar data run on
+    split real/imaginary planes, and single real transforms of even length
+    run via the complex transform of half the length.
+  - Multi-dimensional transforms: 2-D 0.63 / 0.86, 3-D 0.65 / 0.87. Lines
+    are gathered and scattered with SIMD loads, contiguous complex lines
+    are transformed in place with the 1-D SIMD plan, lines at critical
+    strides (powers of two) are read in tiles sized after the CPU's
+    caches, and c2c along a strided axis of length >= 4096 uses a
+    four-step algorithm when several threads are available (8 threads:
+    4096^2 to 16384^2 grids 1.1-2.6x faster per strided axis).
+  - The plan cache has a total size budget (256 MB) instead of a per-plan
+    limit; small transforms need fewer heap allocations per call.
+  - New test of the accuracy of every algorithm path against an
+    independent long double reference.
+  - Known slower cases: r2c/c2r of 16384^2 double precision arrays with 8
+    threads (1.4x), c2c along axis 0 of 4096^2 to 10000^2 double precision
+    grids with 8 threads (1.1-1.3x), DST-1 of double precision length
+    10125 (1.6x); on Zen 5 with 12 threads c2c along strided axes of
+    2048^2 to 8192^2 grids (up to 1.8x).
+
 0.42.0:
 - general:
   - Support for multiarch compilation on x86_64 platforms, resulting
