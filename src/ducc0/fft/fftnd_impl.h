@@ -59,7 +59,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <numeric>
 #include <stdexcept>
 #include <memory>
 #include <vector>
