@@ -1117,7 +1117,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
                    : (nostride || (sizeof(T)*vlen>16) || !large_l1()) ? vlen  // see general_nd
                    : vlen*max<size_t>(1, cacheline/(sizeof(T)*vlen));
     TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, plan->bufsize(), (n_bunch+vlen-1)/vlen, false);
-    multi_iter<nmax> it(in, out, axis, sched.num_threads(), sched.thread_num());
+    multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
     // one bunch of n_bunch lines, or one group of lv lines (lv=1: a single line)
     auto lines = [&](auto lvc) -> bool
       {
@@ -1614,13 +1614,13 @@ template<typename T> [[maybe_unused]] void oscarize(const vfmav<T> &data, size_t
   vector<slice> slc(data.ndim());
   slc[ax0] = slice(1,(nu+1)/2);
   slc[ax1] = slice(1,(nv+1)/2);
-  auto all = data.subarray(slc);
+  auto all = subarray(data, slc);
   slc[ax0] = slice(nu-1,nu/2,-1);
-  auto ahl = data.subarray(slc);
+  auto ahl = subarray(data, slc);
   slc[ax1] = slice(nv-1,nv/2,-1);
-  auto ahh = data.subarray(slc);
+  auto ahh = subarray(data, slc);
   slc[ax0] = slice(1,(nu+1)/2);
-  auto alh = data.subarray(slc);
+  auto alh = subarray(data, slc);
   mav_apply([](T &ll, T &hl, T &hh, T &lh)
     {
     T tll=ll, thl=hl, tlh=lh, thh=hh;

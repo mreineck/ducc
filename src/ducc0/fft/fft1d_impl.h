@@ -62,7 +62,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <memory>
 #include <array>
+#if __has_include(<bit>)
 #include <bit>
+#endif
 #include <cstddef>
 #include <algorithm>
 #include <functional>
@@ -86,6 +88,18 @@ namespace detail_fft {
 using namespace std;
 
 namespace {
+
+#if (!__has_include(<bit>))
+// replacements for std::type_identity and std::countr_zero (C++20)
+template<typename T> struct type_identity { using type = T; };
+template<typename T> using type_identity_t = typename type_identity<T>::type;
+template<typename I> constexpr int countr_zero(I arg)
+  {
+  int res=0;
+  for (; (arg!=0) && ((arg&1)==0); arg>>=1) ++res;
+  return (arg==0) ? int(sizeof(I)*8) : res;
+  }
+#endif
 
 // Check for gcc versions affected by
 // https://gcc.gnu.org/bugzilla/show_bug.cgi?id=124138
@@ -298,7 +312,7 @@ template<size_t R, bool fwd, typename Tfs, typename V>
     { C t=x[0]; x[0]=t+x[1]; x[1]=t-x[1]; }
   else if constexpr (ct_isprime(R))  // Singleton's algorithm
     {
-    constexpr size_t h=(R-1)/2;
+    static constexpr size_t h=(R-1)/2;  // "static" added for MSVC
     constexpr auto cs = ct_singleton<R,Tfs>();
     array<C,h> t, d;
     static_for<h>([&](auto j) DUCC0_LAMBDA_INLINE{ t[j]=x[j+1]+x[R-1-j]; d[j]=x[j+1]-x[R-1-j]; });
@@ -317,7 +331,7 @@ template<size_t R, bool fwd, typename Tfs, typename V>
     }
   else  // Cooley-Tukey, R = R1*R2
     {
-    constexpr size_t R1=ct_split(R), R2=R/R1;
+    static constexpr size_t R1=ct_split(R), R2=R/R1;  // "static" added for MSVC
     array<C,R> t;
     static_for<R2>([&](auto n2) DUCC0_LAMBDA_INLINE
       {
@@ -325,7 +339,7 @@ template<size_t R, bool fwd, typename Tfs, typename V>
       static_for<R1>([&](auto n1) DUCC0_LAMBDA_INLINE{ y[n1]=x[n1*R2+n2]; });
       dft<R1,fwd,Tfs>(y);
       static_for<R1>([&](auto k1) DUCC0_LAMBDA_INLINE
-        { t[n2*R1+k1]=twmul<decltype(n2)::value*decltype(k1)::value,R,fwd,Tfs>(y[k1]); });
+        { t[n2*R1+k1]=twmul<remove_reference_t<decltype(n2)>::value*decltype(k1)::value,R,fwd,Tfs>(y[k1]); });
       });
     static_for<R1>([&](auto k1) DUCC0_LAMBDA_INLINE
       {
@@ -369,6 +383,16 @@ template<bool fwd, typename Tfs, typename C, size_t M>
     });
   }
 
+#if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
+// helper for shuf(): C++17 has no templated lambdas
+template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
+  (const Tfv &a, const Tfv &b, index_sequence<P...>)
+  {
+  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
+  return __builtin_bit_cast(Tfv, __builtin_shufflevector(__builtin_bit_cast(G, a),
+    __builtin_bit_cast(G, b), F(P)...));
+  }
+#endif
 /* Lane shuffles on SIMD types: lane P of the result is lane F(P) of the
    concatenation of a and b. The index patterns are constexpr functions, not
    lambdas, because clang does not accept constants of an enclosing lambda
@@ -376,10 +400,11 @@ template<bool fwd, typename Tfs, typename C, size_t M>
 template<auto F, typename Tfv> DUCC0_ALWAYS_INLINE Tfv shuf(const Tfv &a, const Tfv &b)
   {
 #if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
-  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
-  return [&]<size_t... P>(index_sequence<P...>)
-    { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
-    (make_index_sequence<Tfv::size()>());
+  return shuf_impl<F>(a, b, make_index_sequence<Tfv::size()>());
+//  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
+//  return [&]<size_t... P>(index_sequence<P...>)
+//    { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
+//    (make_index_sequence<Tfv::size()>());
 #else
   constexpr size_t n = Tfv::size();
   Tfv res;

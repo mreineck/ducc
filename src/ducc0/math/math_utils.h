@@ -36,7 +36,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#if __has_include(<bit>)
 #include <bit>
+#endif
 
 #include "ducc0/infra/useful_macros.h"
 
@@ -91,9 +93,28 @@ template<typename I> inline uint32_t isqrt (I arg)
 /*! Returns the largest integer \a n that fulfills \a 2^n<=arg. */
 template<typename I> inline unsigned int ilog2 (I arg)
   {
+#if __has_include(<bit>)
   if (arg<2) return 0;
   using U = typename make_unsigned<I>::type;
   return bit_width<U>(arg)-1;
+#else
+#ifdef __GNUC__
+  if (arg==0) return 0;
+  if constexpr (sizeof(I)==sizeof(int))
+    return 8*sizeof(int)-1-__builtin_clz(arg);
+  if constexpr (sizeof(I)==sizeof(long))
+    return 8*sizeof(long)-1-__builtin_clzl(arg);
+  if constexpr (sizeof(I)==sizeof(long long))
+    return 8*sizeof(long long)-1-__builtin_clzll(arg);
+#endif
+  unsigned int res=0;
+  while (arg > 0xFFFF) { res+=16; arg>>=16; }
+  if (arg > 0x00FF) { res|=8; arg>>=8; }
+  if (arg > 0x000F) { res|=4; arg>>=4; }
+  if (arg > 0x0003) { res|=2; arg>>=2; }
+  if (arg > 0x0001) { res|=1; }
+  return res;
+#endif
   }
 
 /*! Returns \a atan2(y,x) if \a x!=0 or \a y!=0; else returns 0. */

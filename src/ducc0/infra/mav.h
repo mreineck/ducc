@@ -698,6 +698,12 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
 
 /// Read-only view of an array with a runtime number of dimensions
 template<typename T> using cfmav = cmav<T, dynamic_rank>;
+template<typename T> cfmav<T> subarray
+  (const cfmav<T> &arr, const vector<slice> &slices)
+  { return arr.subarray(slices); }
+template<size_t nd2, typename T, size_t ndim> cmav<T,nd2> subarray
+  (const cmav<T, ndim> &arr, const vector<slice> &slices)
+  { return arr.template subarray<nd2>(slices); }
 
 /// Writable view of an array, see cmav.
 template<typename T, size_t R> class vmav: public cmav<T, R>
@@ -830,6 +836,13 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
 
 /// Writable view of an array with a runtime number of dimensions
 template<typename T> using vfmav = vmav<T, dynamic_rank>;
+
+template<typename T> vfmav<T> subarray
+  (const vfmav<T> &arr, const vector<slice> &slices)
+  { return arr.subarray(slices); }
+template<size_t nd2, typename T, size_t ndim> vmav<T,nd2> subarray
+  (const vmav<T, ndim> &arr, const vector<slice> &slices)
+  { return arr.template subarray<nd2>(slices); }
 
 // various operations involving fmav objects of the same shape -- experimental
 
