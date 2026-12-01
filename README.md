@@ -121,20 +121,25 @@ The central algorithms are derived from Paul Swarztrauber's
 - achieves very high accuracy for all transforms
 - supports multidimensional arrays and selection of the axes to be transformed
 - supports single, double, and long double precision
-- makes use of CPU vector instructions, except for short 1D transforms
+- makes use of CPU vector instructions, also within a single 1D transform
+  (except for the shortest ones)
 - supports prime-length transforms without degrading to O(N**2) performance
 - has optional multi-threading support for all transforms except short 1D ones.
 
 ### Design decisions and performance characteristics
 - there is no explicit plan management to be done by the user, making the
   interface as simple as possible.
-  A small number of plans is cached internally, which does not consume much
-  memory, since the storage requirement for a plan only scales with the square
-  root of the FFT length for large lengths.
-- 1D transforms are somewhat slower than those provided by FFTW (if FFTW's
-  plan generation overhead is ignored)
-- multi-D transforms in double precision perform fairly similar to FFTW with
-  FFTW_MEASURE; in single precision `ducc.fft` can be significantly faster.
+  Up to 10 plans per transform type are cached internally, within a total
+  memory budget of 256 MB per type. The first call with a new length builds
+  its plan, which takes at most about 0.1 ms for short lengths and the time
+  of one or two transforms for long ones.
+- Compared to FFTW 3.3.11 with FFTW_MEASURE (plan generation not counted;
+  Ryzen 7 7840U with AVX-512, 1 and 8 threads):
+  - 1D transforms of composite lengths are somewhat slower, by up to 2-5x for
+    short lengths (N <= 1024), and take 0.6-1.4x FFTW's time from N = 65536 on.
+    Prime lengths are 2-4x faster.
+  - multi-D transforms in double precision are similarly fast (on average
+    0.8-1.0 of FFTW's time), in single precision faster (0.65-0.8).
 
 
 ducc.nufft
