@@ -58,19 +58,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // NOTE: this header is only there to potentially #define __GLIBCXX__
 // Do not delete this #include or move it farther below!
 #include <cstdint>
-#include <concepts>
 
 #include "ducc0/infra/useful_macros.h"
 #include <cstddef>
-
-namespace DUCC0_NAMESPACE {
-namespace detail_simd {
-/// Satisfied by vtp<T,len> and std::experimental::simd<T,Abi>.
-template<typename T> concept simd_like = requires(T v, size_t i)
-  { typename T::value_type; { T::size() } -> std::convertible_to<size_t>; v[i]; };
-}
-using detail_simd::simd_like;
-}
+#include <type_traits>
 
 // for some reason, MacOS doesn't seem to have stdx::simd_abi::deduce_t (yet?),
 // so we don't use the standard library SIMD support on MacOS.
@@ -94,8 +85,13 @@ template<typename T, int len> struct simd_select
   { using type = stdx::simd<T, stdx::simd_abi::deduce_t<T, len>>; };
 
 using stdx::element_aligned_tag;
-template<typename T> concept vectorizable = std::is_arithmetic_v<T>
-  && (!std::same_as<T,bool>) && (native_simd<T>::size()>1);
+template<typename T> constexpr bool vectorizable_h()
+  {
+  if constexpr (std::is_arithmetic_v<T> && (!std::is_same_v<T,bool>))
+    return native_simd<T>::size()>1;
+  return false;
+  }
+template<typename T> inline constexpr bool vectorizable = vectorizable_h<T>();
 
 template<typename T, int N> constexpr bool simd_exists_h()
   {
@@ -110,7 +106,7 @@ template<typename T, int N> constexpr bool simd_exists_h()
   }
 template<typename T, int N> constexpr inline bool simd_exists = simd_exists_h<T,N>();
 
-template<typename T, typename Abi> inline stdx::simd<T, Abi> apply(stdx::simd<T, Abi> in, std::invocable<T> auto func)
+template<typename T, typename Abi, typename Func> inline stdx::simd<T, Abi> apply(stdx::simd<T, Abi> in, Func func)
   {
   stdx::simd<T, Abi> res;
   for (size_t i=0; i<in.size(); ++i)
@@ -125,9 +121,9 @@ template<typename T, typename Abi> inline stdx::simd<T,Abi> cos(stdx::simd<T,Abi
 template<typename M, typename T> inline T blend(M mask, T a, T b)
   { T res=b; where(mask, res) = a; return res; }
 
-template<simd_like Tsimd> inline Tsimd loadu(const typename Tsimd::value_type *ptr)
+template<typename Tsimd> inline Tsimd loadu(const typename Tsimd::value_type *ptr)
   { return Tsimd(ptr, element_aligned_tag()); }
-template<simd_like Tsimd> inline void storeu(Tsimd v, typename Tsimd::value_type *ptr)
+template<typename Tsimd> inline void storeu(Tsimd v, typename Tsimd::value_type *ptr)
   { v.copy_to(ptr, element_aligned_tag()); }
 
 }
@@ -141,7 +137,7 @@ using detail_simd::blend;
 using detail_simd::loadu;
 using detail_simd::storeu;
 
-template<simd_like Tsimd> inline void unaligned_add(typename Tsimd::value_type *ptr, Tsimd v)
+template<typename Tsimd> inline void unaligned_add(typename Tsimd::value_type *ptr, Tsimd v)
   { storeu(loadu<Tsimd>(ptr)+v, ptr); }
 }
 
@@ -203,9 +199,9 @@ namespace detail_simd {
 
 /// true iff SIMD support is provided for \a T.
 #if (!defined(DUCC0_NO_SIMD)) && (defined(__SSE2__) || defined (DUCC0_USE_SVE) || defined (DUCC0_USE_NEON))
-template<typename T> concept vectorizable = std::same_as<T,float> || std::same_as<T,double>;
+template<typename T> inline constexpr bool vectorizable = std::is_same_v<T,float> || std::is_same_v<T,double>;
 #else
-template<typename T> concept vectorizable = false;
+template<typename T> inline constexpr bool vectorizable = false;
 #endif
 
 /// true iff a SIMD type with vector length \a len exists for \a T.
@@ -354,14 +350,14 @@ template<typename T, size_t len> inline bool all_of(const vmask_<T, len> &mask)
   { return mask.all(); }
 template<typename T, size_t len> inline vtp<T,len> blend (const vmask_<T, len> &mask, const vtp<T,len> &a, const vtp<T,len> &b)
   { return vtp<T,len>::blend(mask, a, b); }
-template<typename T, size_t len> T reduce(const vtp<T, len> &v, std::regular_invocable<T,T> auto op)
+template<typename T, size_t len, typename Op> T reduce(const vtp<T, len> &v, Op op)
   {
   T res=v[0];
   for (size_t i=1; i<len; ++i)
     res = op(res, v[i]);
   return res;
   }
-template<typename T, size_t vlen> vtp<T, vlen> apply(vtp<T, vlen> in, std::invocable<T> auto func)
+template<typename T, size_t vlen, typename Func> vtp<T, vlen> apply(vtp<T, vlen> in, Func func)
   {
   vtp<T, vlen> res;
   for (size_t i=0; i<in.size(); ++i)
@@ -868,9 +864,9 @@ template<typename T, size_t len> inline vtp<T,len> sin(vtp<T,len> in)
 template<typename T, size_t len> inline vtp<T,len> cos(vtp<T,len> in)
   { return apply(in,[](T v){return std::cos(v);}); }
 
-template<simd_like Tsimd> inline Tsimd loadu(const typename Tsimd::value_type *ptr)
+template<typename Tsimd> inline Tsimd loadu(const typename Tsimd::value_type *ptr)
   { return Tsimd(ptr, element_aligned_tag()); }
-template<simd_like Tsimd> inline void storeu(Tsimd v, typename Tsimd::value_type *ptr)
+template<typename Tsimd> inline void storeu(Tsimd v, typename Tsimd::value_type *ptr)
   { v.copy_to(ptr, element_aligned_tag()); }
 }
 
@@ -882,7 +878,7 @@ using detail_simd::vectorizable;
 using detail_simd::loadu;
 using detail_simd::storeu;
 
-template<simd_like Tsimd> inline void unaligned_add(typename Tsimd::value_type *ptr, Tsimd v)
+template<typename Tsimd> inline void unaligned_add(typename Tsimd::value_type *ptr, Tsimd v)
   { storeu(loadu<Tsimd>(ptr)+v, ptr); }
 }
 #endif

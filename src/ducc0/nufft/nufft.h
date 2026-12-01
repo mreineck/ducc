@@ -44,7 +44,6 @@
 #include "ducc0/infra/misc_utils.h"
 #include "ducc0/infra/useful_macros.h"
 #include "ducc0/infra/mav.h"
-#include "ducc0/infra/type_concepts.h"
 #include "ducc0/infra/simd.h"
 #include "ducc0/infra/timers.h"
 #include "ducc0/infra/bucket_sort.h"
@@ -327,7 +326,7 @@ size_t krn_id;
   };
 
 
-template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc)) class Nufft:
+template<typename Tcalc, typename Tacc, typename Tcoord> class Nufft:
   public Nufft_ancestor<Tcalc, Tacc>
   {
   private:
@@ -361,7 +360,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tcoord> requires (sizeof(Tac
         spreadinterp(npoints_, nover, krn_id, nthreads, periodicity, corigin)
       {}
 
-    template<fp_scalar Tpoints, fp_scalar Tgrid> void nu2u(bool forward, size_t verbosity,
+    template<typename Tpoints, typename Tgrid> void nu2u(bool forward, size_t verbosity,
       const cmav<complex<Tpoints>,1> &points, const vfmav<complex<Tgrid>> &uniform)
       {
       MR_assert(uniform.shape()==nuni, "uniform grid dimensions mismatch");
@@ -375,7 +374,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tcoord> requires (sizeof(Tac
       nonuni2uni(forward, dummy, points, uniform);
       if (verbosity>0) timers.report(cout);
       }
-    template<fp_scalar Tpoints, fp_scalar Tgrid> void u2nu(bool forward, size_t verbosity,
+    template<typename Tpoints, typename Tgrid> void u2nu(bool forward, size_t verbosity,
       const cfmav<complex<Tgrid>> &uniform, const vmav<complex<Tpoints>,1> &points)
       {
       MR_assert(uniform.shape()==nuni, "uniform grid dimensions mismatch");
@@ -385,7 +384,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tcoord> requires (sizeof(Tac
       uni2nonuni(forward, uniform, dummy, points);
       if (verbosity>0) timers.report(cout);
       }
-    template<fp_scalar Tpoints, fp_scalar Tgrid> void nu2u(bool forward, size_t verbosity,
+    template<typename Tpoints, typename Tgrid> void nu2u(bool forward, size_t verbosity,
       const cmav<Tcoord,2> &coords, const cmav<complex<Tpoints>,1> &points,
       const vfmav<complex<Tgrid>> &uniform)
       {
@@ -399,7 +398,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tcoord> requires (sizeof(Tac
       nonuni2uni(forward, coords, points, uniform);
       if (verbosity>0) timers.report(cout);
       }
-    template<fp_scalar Tpoints, fp_scalar Tgrid> void u2nu(bool forward, size_t verbosity,
+    template<typename Tpoints, typename Tgrid> void u2nu(bool forward, size_t verbosity,
       const cfmav<complex<Tgrid>> &uniform, const cmav<Tcoord,2> &coords,
       const vmav<complex<Tpoints>,1> &points)
       {
@@ -501,7 +500,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tcoord> requires (sizeof(Tac
       }
   };
 
-template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tgrid, fp_scalar Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc))
+template<typename Tcalc, typename Tacc, typename Tpoints, typename Tgrid, typename Tcoord>
   void nu2u(const cmav<Tcoord,2> &coord, const cmav<complex<Tpoints>,1> &points,
     bool forward, double epsilon, size_t nthreads,
     const vfmav<complex<Tgrid>> &uniform, size_t verbosity,
@@ -514,7 +513,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tgrid, fp
     epsilon, nthreads, sigma_min, sigma_max, periodicity, fft_order);
   nufft.nu2u(forward, verbosity, coord, points, uniform);
   }
-template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tgrid, fp_scalar Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc))
+template<typename Tcalc, typename Tacc, typename Tpoints, typename Tgrid, typename Tcoord>
   void u2nu(const cmav<Tcoord,2> &coord, const cfmav<complex<Tgrid>> &uniform,
     bool forward, double epsilon, size_t nthreads,
     const vmav<complex<Tpoints>,1> &points, size_t verbosity,
@@ -567,7 +566,7 @@ template<typename T> auto get_mid_hdelta (const cmav<T,2> &v, size_t nthreads)
   return make_tuple(v1,v2);
   }
 
-template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc)) class Nufft3
+template<typename Tcalc, typename Tacc, typename Tpoints, typename Tcoord> class Nufft3
   {
   private:
     vmav<complex<Tpoints>,1> fact_in, fact_out;
@@ -660,7 +659,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tcoord> r
       // try to use points_out for temporary points_in_2 storage
       auto points_in_2 = make_unique<vmav<complex<Tpoints>,1>>(
         points_in.shape(0)<=points_out.shape(0) ?
-        points_out.sub(slice(0, points_in.shape(0))) :
+        subarray<1>(points_out, {{0,points_in.shape(0)}}) :
         vmav<complex<Tpoints>,1>(points_in.shape()));
 
       execStatic(points_in.shape(0), nthreads, 0, [&](auto &sched)
@@ -691,7 +690,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tcoord> r
       // try to use points_out for temporary points_in_2 storage
       auto points_in_2 = make_unique<vmav<complex<Tpoints>,1>>(
         points_in.shape(0)<=points_out.shape(0) ?
-        points_out.sub(slice(0, points_in.shape(0))) :
+        subarray<1>(points_out, {{0,points_in.shape(0)}}) :
         vmav<complex<Tpoints>,1>(points_in.shape()));
 
       execStatic(points_in.shape(0), nthreads, 0, [&](auto &sched)
@@ -713,7 +712,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tcoord> r
       }
   };
 
-template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc))
+template<typename Tcalc, typename Tacc, typename Tpoints, typename Tcoord>
   void nu2nu(const cmav<Tcoord,2> &coord_in, const cmav<complex<Tpoints>,1> &points_in,
     bool forward, double epsilon, size_t nthreads,
     const cmav<Tcoord,2> &coord_out, const vmav<complex<Tpoints>,1> &points_out, size_t verbosity,
@@ -758,7 +757,7 @@ template<fp_scalar Tcalc, fp_scalar Tacc, fp_scalar Tpoints, fp_scalar Tcoord> r
   // try to use points_out for temporary points_in_2 storage
   auto points_in_2 = make_unique<vmav<complex<Tpoints>,1>>(
     points_in.shape(0)<=points_out.shape(0) ?
-    points_out.sub(slice(0, points_in.shape(0))) :
+    subarray<1>(points_out, {{0,points_in.shape(0)}}) :
     vmav<complex<Tpoints>,1>(points_in.shape()));
   // prephase input values
   execStatic(points_in.shape(0), nthreads, 0, [&,mid_in=mid_in,mid_out=mid_out](auto &sched)

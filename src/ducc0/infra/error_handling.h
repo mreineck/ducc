@@ -54,31 +54,34 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <sstream>
 #include <stdexcept>
-#include <source_location>
 #include "ducc0/infra/useful_macros.h"
 
 namespace DUCC0_NAMESPACE {
 
 namespace detail_error_handling {
 
-#define DUCC0_ERROR_HANDLING_LOC_ ::DUCC0_NAMESPACE::detail_error_handling::CodeLocation(std::source_location::current())
+#if defined (__GNUC__)
+#define DUCC0_ERROR_HANDLING_LOC_ ::DUCC0_NAMESPACE::detail_error_handling::CodeLocation(__FILE__, __LINE__, __PRETTY_FUNCTION__)
+#else
+#define DUCC0_ERROR_HANDLING_LOC_ ::DUCC0_NAMESPACE::detail_error_handling::CodeLocation(__FILE__, __LINE__)
+#endif
 
-// to be replaced with std::source_location once generally available
 class CodeLocation
   {
   private:
-    std::source_location loc;
+    const char *file, *func;
+    int line;
 
   public:
-    CodeLocation(const std::source_location &loc_)
-      : loc(loc_) {}
-    CodeLocation(std::source_location &&loc_)
-      : loc(loc_) {}
+    CodeLocation(const char *file_, int line_, const char *func_=nullptr)
+      : file(file_), func(func_), line(line_) {}
 
     inline ::std::ostream &print(::std::ostream &os) const
       {
-      return os << "\n" << loc.file_name() <<  ": " <<  loc.line() << ":"
-                << loc.column() << " (" << loc.function_name() << ")" << ":\n";
+      os << "\n" << file <<  ": " <<  line;
+      if (func) os << " (" << func << ")";
+      os << ":\n";
+      return os;
       }
   };
 
@@ -100,7 +103,7 @@ template<typename ...Args>
 /// passed arguments.
 #define MR_fail(...) \
   do { \
-    ::DUCC0_NAMESPACE::detail_error_handling::fail__(DUCC0_ERROR_HANDLING_LOC_, "\n" __VA_OPT__(,) __VA_ARGS__, "\n"); \
+    ::DUCC0_NAMESPACE::detail_error_handling::fail__(DUCC0_ERROR_HANDLING_LOC_, "\n", ##__VA_ARGS__, "\n"); \
     } while(0)
 
 /// If \a cond is false, throws a std::runtime_error containing the code
@@ -108,7 +111,7 @@ template<typename ...Args>
 #define MR_assert(cond,...) \
   do { \
     if (cond); \
-    else { MR_fail("Assertion failure\n" __VA_OPT__(,) __VA_ARGS__); } \
+    else { MR_fail("Assertion failure\n", ##__VA_ARGS__); } \
     } while(0)
 
 }}
