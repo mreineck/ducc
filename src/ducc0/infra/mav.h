@@ -1071,9 +1071,6 @@ inline void tuple_for_each_idx(Ttuple &tpl, Func &&func)
 
 template<typename Ttuple> inline auto to_ref (const Ttuple &tuple)
   { return tuple_transform(tuple, [](auto &&ptr) -> auto & { return *ptr; }); }
-// {
-//  return tuple_transform(tuple,[](auto &&ptr) -> typename std::add_lvalue_reference_t<decltype(*ptr)>{ return *ptr; });
-//  }
 
 
 template<typename Ttuple> inline void advance_contiguous (Ttuple &ptrs)
@@ -1278,7 +1275,7 @@ template<typename ReduceType, typename Func, typename... Targs>
 
 struct NoReduction { void reduceWith(NoReduction) {} };
 template<typename Func, typename... Targs>
-  void mav_apply(Func &&func, int nthreads, Targs... args)
+  void mav_apply(Func &&func, size_t nthreads, Targs... args)
   {
   mav_apply_reduce<NoReduction>([&func](auto &... refs)
     { func(refs...); return NoReduction(); }, nthreads, std::move(args)...);
@@ -1294,6 +1291,8 @@ template<typename T, size_t ndim> class mavref
   public:
     using shape_t = typename mav_info<ndim>::shape_t;
     using stride_t = typename mav_info<ndim>::stride_t;
+    using element_type = T;
+    using value_type = remove_cv_t<T>;
     mavref(const mav_info<ndim> &info_, T *d_) : info(info_), d(d_) {}
     template<typename... Ns> T &operator()(Ns... ns) const
       { return d[info.idx(ns...)]; }
@@ -1306,7 +1305,7 @@ template<typename T, size_t ndim> class mavref
     /// Returns the strides of the object.
     const stride_t &stride() const { return info.stride(); }
     /// Returns the stride along dimension \a i.
-    const ptrdiff_t &stride(size_t i) const { return info.stride(i); }
+    ptrdiff_t stride(size_t i) const { return info.stride(i); }
     /// Returns true iff the last dimension has stride 1.
     /**  Typically used for optimization purposes. */
     bool last_contiguous() const
