@@ -77,6 +77,10 @@ DCT/DST/Hartley (fft.h; lengths len_r2r, odd and even, with primes 17, 127, 137)
 Long double runs everything on the scalar passes (no SIMD).
 """
 
+# NOTE: whenever this code generates integer ranges that are multiplied
+# to other integer ranges and could potentially overflow on int32,
+# be sure to specify dtype=np.int64!
+
 import ducc0
 import ducc0.fft as fft
 import math
@@ -115,9 +119,9 @@ def _dft(x):
     n = x.shape[-1]
     p = next((q for q in range(2, math.isqrt(n)+1) if n % q == 0), n)
     if p == n and n <= NAIVE_MAX:  # naive
-        return (x[..., None, :]*_cis(np.outer(np.arange(n), np.arange(n)), n)).sum(axis=-1)
+        return (x[..., None, :]*_cis(np.outer(np.arange(n,dtype=np.int64), np.arange(n,dtype=np.int64)), n)).sum(axis=-1)
     if p == n:  # Bluestein: x[j]*a[j] convolved with conj(a), a[j] = exp(-i*pi*j^2/n)
-        L, a = 1 << (2*n-1).bit_length(), _cis(np.arange(n)**2, 2*n)
+        L, a = 1 << (2*n-1).bit_length(), _cis(np.arange(n,dtype=np.int64)**2, 2*n)
         u = np.zeros(x.shape[:-1]+(L,), dtype=np.clongdouble)
         v = np.zeros(L, dtype=np.clongdouble)
         u[..., :n], v[:n], v[L-n+1:] = x*a, np.conj(a), np.conj(a[:0:-1])
@@ -125,8 +129,8 @@ def _dft(x):
     # Cooley-Tukey, n = p*m: DFT_m of x[r::p], twiddles, DFT_p over r
     m = n//p
     sub = _dft(x.reshape(x.shape[:-1]+(m, p)).swapaxes(-1, -2))
-    sub = sub*_cis(np.outer(np.arange(p), np.arange(m)), n)
-    return (_cis(np.outer(np.arange(p), np.arange(p)), p) @ sub).reshape(x.shape)
+    sub = sub*_cis(np.outer(np.arange(p,dtype=np.int64), np.arange(m,dtype=np.int64)), n)
+    return (_cis(np.outer(np.arange(p,dtype=np.int64), np.arange(p,dtype=np.int64)), p) @ sub).reshape(x.shape)
 
 
 def ref_dft(x, forward):
@@ -298,7 +302,7 @@ def ref_dcst(x, kind, typ):
     """unnormalised DCT/DST of types 1-4 (FFTW conventions) in long double"""
     x = np.asarray(x).astype(LD)
     n = x.size
-    k, j = np.arange(n)[:, None], np.arange(n)[None, :]
+    k, j = np.arange(n,dtype=np.int64)[:, None], np.arange(n,dtype=np.int64)[None, :]
     trig = np.cos if kind == "dct" else np.sin
     den = {1: n-1 if kind == "dct" else n+1}.get(typ, 2*n if typ in (2, 3) else 4*n)
     num = {("dct", 1): k*j, ("dct", 2): k*(2*j+1), ("dct", 3): (2*k+1)*j,
