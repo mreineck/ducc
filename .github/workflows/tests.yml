@@ -116,7 +116,7 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --user --upgrade pytest numpy scipy
 
-      - name: Set up GCC 12
+      - name: Install GCC 12
         if: matrix.platform.compiler == 'gcc-12'
         run: |
           sudo apt update
