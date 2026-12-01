@@ -375,7 +375,7 @@ template<bool fwd, typename Tfs, typename C, size_t M>
    inside a lambda used as template argument. */
 template<auto F, typename Tfv> DUCC0_ALWAYS_INLINE Tfv shuf(const Tfv &a, const Tfv &b)
   {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__)&& (__GNUC__>=13)) || defined(__clang__)
   typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
   return [&]<size_t... P>(index_sequence<P...>)
     { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
