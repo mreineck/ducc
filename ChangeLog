@@ -1,3 +1,7 @@
+0.43.0:
+- general:
+  - switch to C++20 as required minimum C++ standard
+
 - fft (contributed by Philipp Arras):
   - (all timings are geometric means relative to 0.42.0 with 1 and 8 threads
     on a Ryzen 7 7840U (Zen 4, AVX-512))

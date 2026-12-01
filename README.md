@@ -15,7 +15,7 @@ interface.
 - only when compiling from source: [pybind11](https://github.com/pybind/pybind11)
 - only when compiling from source: [nanobind](https://github.com/wjakob/nanobind)
 - only when compiling from source: a C++20-capable compiler, e.g.
-  - `g++` (verified with gcc 12.4.0, earlier versions might also work)
+  - `g++` (verified with gcc 11.4.0, earlier versions might also work)
   - `clang++` (verified with clang++ 18.1.3, earlier versions might also work)
   - MSVC (verified with Visual Studio Enterprise 2022, earlier versions might also work)
   - Intel `icpx` (oneAPI compiler series,
@@ -35,6 +35,7 @@ It can be installed via
 with optional additional flags, depending on personal preferences.
 
 ### Licensing terms
+
 - All source code in this package is released under the terms of the GNU
   General Public License v2 or later.
 - Some files (those constituting the FFT component and its internal
@@ -113,7 +114,9 @@ simple Python interface. It is an evolution of `pocketfft` and `pypocketfft`
 which are currently used by `numpy` and `scipy`.
 
 The central algorithms are derived from Paul Swarztrauber's
-[FFTPACK](http://www.netlib.org/fftpack) code.
+[FFTPACK](http://www.netlib.org/fftpack) code. They have been adapted and
+generalized for modern C++ by Philipp Arras, integrating many ideas from
+Marco Barbone's [Admiral](https://github.com/DiamonDinoia/admiral) library.
 
 ### Features
 - supports fully complex and half-complex (i.e. complex-to-real and
