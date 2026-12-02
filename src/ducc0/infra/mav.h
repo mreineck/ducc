@@ -81,6 +81,48 @@ namespace detail_mav {
 
 using namespace std;
 
+#ifdef DUCC0_CPP17_MODE
+inline constexpr size_t dynamic_extent = numeric_limits<size_t>::max();
+template<class T, size_t Extent=dynamic_extent> class span
+  {
+  public:
+    using element_type = T;
+    using value_type = std::remove_cv_t<T>;
+    using size_type = size_t;
+    using pointer = T*;
+    using iterator = T*;
+    using reference = T&;
+  private:
+    pointer data_;
+    size_t size_;
+  public:
+    template<typename R> constexpr span(R&& r)
+      : data_(r.data()), size_(r.size()) {}
+    template<typename U, size_t N> constexpr span(array<U,N> &arr)noexcept
+      : data_(arr.data()), size_(arr.size()) {}
+    template<typename U, size_t N> constexpr span(const array<U,N> &arr)noexcept
+      : data_(arr.data()), size_(arr.size()) {}
+    constexpr iterator begin() const noexcept { return data_; }
+    constexpr iterator end() const noexcept
+      {
+      if constexpr(Extent==dynamic_extent)
+        return data_+size_;
+      else
+        return data_+Extent;
+      }
+    constexpr pointer data() const noexcept { return data_; }
+    constexpr reference operator[]( size_type idx) const
+      { return data()[idx]; }
+    constexpr size_type size() const noexcept
+      {
+      if constexpr(Extent==dynamic_extent)
+        return size_;
+      else
+        return Extent;
+      }
+  };
+#endif
+
 struct uninitialized_dummy {};
 inline constexpr uninitialized_dummy UNINITIALIZED;
 
@@ -91,7 +133,7 @@ static inline void page_in_memory2(char *ptr, size_t sz, size_t nthreads=1)
   size_t pagesize = 4096;
   size_t npages = (sz+pagesize-1)/pagesize;
 // FIXME: perhaps reduce nthreads if number of pages is low?
-  nthreads = min(npages, max(size_t(1), npages/1024));
+  nthreads = min(adjust_nthreads(nthreads), max(size_t(1), npages/1024));
   execParallel(npages, nthreads, [&](size_t lo, size_t hi) {
   for (size_t i=lo; i<hi; ++i)
     ptr[i*pagesize]=char(1);  // touch the memory page with a write access
@@ -185,890 +227,18 @@ struct slice
     }
   };
 
-#ifdef DUCC0_CPP17_MODE
-/// Helper class containing shape and stride information of an `fmav` object
-class fmav_info
-  {
-  public:
-    /// vector of nonnegative integers for storing the array shape
-    using shape_t = vector<size_t>;
-    /// vector of integers for storing the array strides
-    using stride_t = vector<ptrdiff_t>;
-
-  protected:
-    shape_t shp;
-    stride_t str;
-    size_t sz;
-
-    static stride_t shape2stride(const shape_t &shp)
-      {
-      auto ndim = shp.size();
-      // MR using the static_cast just to avoid a GCC warning.
-//      stride_t res(ndim);
-      stride_t res(static_cast<int>(ndim));
-      if (ndim==0) return res;
-      res[ndim-1]=1;
-      for (size_t i=2; i<=ndim; ++i)
-        res[ndim-i] = res[ndim-i+1]*ptrdiff_t(shp[ndim-i+1]);
-      return res;
-      }
-    template<typename... Ns> ptrdiff_t getIdx(size_t dim, size_t n, Ns... ns) const
-      { return str[dim]*ptrdiff_t(n) + getIdx(dim+1, ns...); }
-    ptrdiff_t getIdx(size_t dim, size_t n) const
-      { return str[dim]*ptrdiff_t(n); }
-    ptrdiff_t getIdx(size_t /*dim*/) const
-      { return 0; }
-
-  public:
-    /// Constructs a 1D object with all extents and strides set to zero.
-    fmav_info() : shp(1,0), str(1,0), sz(0) {}
-    /// Constructs an object with the given shape and stride.
-    fmav_info(const shape_t &shape_, const stride_t &stride_)
-      : shp(shape_), str(stride_),
-        sz(accumulate(shp.begin(),shp.end(),size_t(1),multiplies<>()))
-      {
-      MR_assert(shp.size()==str.size(), "dimensions mismatch");
-      }
-    /// Constructs an object with the given shape and computes the strides
-    /// automatically, assuming a C-contiguous memory layout.
-    fmav_info(const shape_t &shape_)
-      : fmav_info(shape_, shape2stride(shape_)) {}
-    void assign(const fmav_info &other)
-      {
-      shp = other.shp;
-      str = other.str;
-      sz = other.sz;
-      }
-    /// Returns the dimensionality of the object.
-    size_t ndim() const { return shp.size(); }
-    /// Returns the total number of entries in the object.
-    size_t size() const { return sz; }
-    /// Returns the shape of the object.
-    const shape_t &shape() const { return shp; }
-    /// Returns the length along dimension \a i.
-    size_t shape(size_t i) const { return shp[i]; }
-    /// Returns the strides of the object.
-    const stride_t &stride() const { return str; }
-    /// Returns the stride along dimension \a i.
-    const ptrdiff_t &stride(size_t i) const { return str[i]; }
-    /// Returns true iff the last dimension has stride 1.
-    /**  Typically used for optimization purposes. */
-    bool last_contiguous() const
-      { return ((ndim()==0) || (str.back()==1)); }
-    /** Returns true iff the object is C-contiguous, i.e. if the stride of the
-     *  last dimension is 1, the stride for the next-to-last dimension is the
-     *  shape of the last dimension etc. */
-    bool contiguous() const
-      {
-      auto ndim = shp.size();
-      ptrdiff_t stride=1;
-      for (size_t i=0; i<ndim; ++i)
-        {
-        if ((shp[ndim-1-i]!=1) && (str[ndim-1-i]!=stride))
-          return false;
-        stride *= ptrdiff_t(shp[ndim-1-i]);
-        }
-      return true;
-      }
-    /// Returns true iff this->shape and \a other.shape match.
-    bool conformable(const fmav_info &other) const
-      { return shp==other.shp; }
-    /// Returns the one-dimensional index of an entry from the given
-    /// multi-dimensional index tuple, taking strides into account.
-    template<typename... Ns> ptrdiff_t idx(Ns... ns) const
-      {
-      MR_assert(ndim()==sizeof...(ns), "incorrect number of indices");
-      return getIdx(0, ns...);
-      }
-    ptrdiff_t idx(const shape_t &ns) const
-      {
-      MR_assert(ndim()==ns.size(), "incorrect number of indices");
-      ptrdiff_t res = 0;
-      for (size_t i=0; i<ndim(); ++i) res += str[i]*ptrdiff_t(ns[i]);
-      return res;
-      }
-    template<typename RAiter> ptrdiff_t idxval(RAiter beg, RAiter end) const
-      {
-      MR_assert(ndim()==size_t(end-beg), "incorrect number of indices");
-      ptrdiff_t res = 0;
-      for (size_t i=0; i<ndim(); ++i, ++beg) res += str[i]* ptrdiff_t(*beg);
-      return res;
-      }
-    /// Returns the common broadcast shape of *this and \a shp2
-    shape_t bcast_shape(const shape_t &shp2) const
-      {
-      shape_t res(max(shp.size(), shp2.size()), 1);
-      for (size_t i=0; i<shp.size(); ++i)
-        res[i+res.size()-shp.size()] = shp[i];
-      for (size_t i=0; i<shp2.size(); ++i)
-        {
-        size_t i2 = i+res.size()-shp2.size();
-        if (res[i2]==1)
-          res[i2] = shp2[i];
-        else
-          MR_assert((res[i2]==shp2[i])||(shp2[i]==1),
-            "arrays cannot be broadcast together");
-        }
-      return res;
-      }
-    void bcast_to_shape(const shape_t &shp2)
-      {
-      MR_assert(shp2.size()>=shp.size(), "cannot reduce dimensionality");
-      stride_t newstr(shp2.size(), 0);
-      for (size_t i=0; i<shp.size(); ++i)
-        {
-        size_t i2 = i+shp2.size()-shp.size();
-        if (shp[i]!=1)
-          {
-          MR_assert(shp[i]==shp2[i2], "arrays cannot be broadcast together");
-          newstr[i2] = str[i];
-          }
-        }
-      shp = shp2;
-      str = newstr;
-      }
-
-    void swap_axes(size_t ax0, size_t ax1)
-      {
-      MR_assert(ax0<ndim() && ax1<ndim(), "bad axes");
-      if (ax0==ax1) return;
-      swap(shp[ax0], shp[ax1]);
-      swap(str[ax0], str[ax1]);
-      }
-
-    fmav_info extend_and_broadcast(const shape_t &new_shape,
-      const shape_t &axpos) const
-      {
-      MR_assert(new_shape.size()>=ndim(),
-        "new shape smaller than original one");
-      MR_assert(axpos.size()==ndim(), "bad axpos size");
-      stride_t new_stride(new_shape.size(), 0);
-      vector<uint8_t> used(new_shape.size(),0);
-      for (size_t i=0; i<ndim(); ++i)
-        {
-        MR_assert(axpos[i]<new_shape.size(), "bad axis number");
-        MR_assert(shp[i]==new_shape[axpos[i]], "axis length mismatch");
-        MR_assert(used[axpos[i]]==0, "repeated axis position");
-        used[axpos[i]]=1;
-        new_stride[axpos[i]] = str[i];
-        }
-      return fmav_info(new_shape, new_stride);
-      }
-    fmav_info extend_and_broadcast(const shape_t &new_shape,
-      size_t firstaxis) const
-      {
-      shape_t axpos(ndim());
-      std::iota(axpos.begin(), axpos.end(), firstaxis);
-      return extend_and_broadcast(new_shape, axpos);
-      }
-    fmav_info transpose(const shape_t &axes) const
-      {
-      MR_assert(axes.size()==ndim(), "bad axes length");
-      shape_t shp2(ndim());
-      stride_t str2(ndim());
-      shape_t control(ndim(),0);
-      for (size_t i=0; i<ndim(); ++i)
-        {
-        MR_assert(axes[i]<ndim(), "invalid axis number");
-        MR_assert(control[axes[i]]==0, "repeated axis");
-        control[axes[i]] = 1;
-        shp2[i] = shp[axes[i]];
-        str2[i] = str[axes[i]];
-        }
-      return fmav_info(shp2, str2);
-      }
-  protected:
-    auto subdata(const vector<slice> &slices) const
-      {
-      auto ndim = shp.size();
-      shape_t nshp(ndim);
-      stride_t nstr(ndim);
-      MR_assert(slices.size()==ndim, "incorrect number of slices");
-      size_t n0=0;
-      for (auto x:slices) if (x.beg==x.end) ++n0;
-      ptrdiff_t nofs=0;
-      nshp.resize(ndim-n0);
-      nstr.resize(ndim-n0);
-      for (size_t i=0, i2=0; i<ndim; ++i)
-        {
-        if (shp[i]==0)
-          {
-          MR_assert((slices[i].beg==0) && (slices[i].end==MAXIDX),
-            "bad subset");
-          nshp[i2]=0;
-          nstr[i2]=0;
-          ++i2;
-          }
-        else
-          {
-          MR_assert(slices[i].beg<shp[i], "bad subset");
-          nofs+=slices[i].beg*str[i];
-          if (slices[i].beg!=slices[i].end)
-            {
-            auto ext = slices[i].size(shp[i]);
-            MR_assert(slices[i].beg+(ext-1)*slices[i].step<shp[i], "bad subset");
-            nshp[i2]=ext; nstr[i2]=slices[i].step*str[i];
-            ++i2;
-            }
-          }
-        }
-      return make_tuple(fmav_info(nshp, nstr), nofs);
-      }
-  };
-
-/// Helper class containing shape and stride information of a `mav` object
-template<template<typename, size_t> typename Tcontainer, size_t ndim> class mav_info_proto
-  {
-  public:
-    /// Fixed-size array of nonnegative integers for storing the array shape
-    using shape_t = Tcontainer<size_t, ndim>;
-    /// Fixed-size array of integers for storing the array strides
-    using stride_t = Tcontainer<ptrdiff_t, ndim>;
-
-  protected:
-    shape_t shp;
-    stride_t str;
-    size_t sz;
-
-    static stride_t shape2stride(const shape_t &shp)
-      {
-      stride_t res;
-      if constexpr (ndim==0) return res;
-      res[ndim-1]=1;
-      for (size_t i=2; i<=ndim; ++i)
-        res[ndim-i] = res[ndim-i+1]*ptrdiff_t(shp[ndim-i+1]);
-      return res;
-      }
-    template<typename... Ns> ptrdiff_t getIdx(size_t dim, size_t n, Ns... ns) const
-      { return str[dim]*n + getIdx(dim+1, ns...); }
-    ptrdiff_t getIdx(size_t dim, size_t n) const
-      { return str[dim]*n; }
-    ptrdiff_t getIdx(size_t /*dim*/) const
-      { return 0; }
-
-  public:
-    /// Constructs an object with all extents and strides set to zero.
-    mav_info_proto() : sz(0)
-      {
-      for (size_t i=0; i<ndim; ++i)
-        { shp[i]=0; str[i]=0; }
-      }
-    /// Constructs an object with the given shape and stride.
-    mav_info_proto(const shape_t &shape_, const stride_t &stride_)
-      : shp(shape_), str(stride_),
-        sz(accumulate(shp.begin(),shp.end(),size_t(1),multiplies<>())) {}
-    /// Constructs an object with the given shape and computes the strides
-    /// automatically, assuming a C-contiguous memory layout.
-    mav_info_proto(const shape_t &shape_)
-      : mav_info_proto(shape_, shape2stride(shape_)) {}
-    mav_info_proto(const fmav_info &inp)
-      {
-      MR_assert(inp.ndim()==ndim, "dimensionality mismatch");
-      sz=1;
-      for (size_t i=0; i<ndim; ++i)
-        {
-        shp[i] = inp.shape(i);
-        sz *= shp[i];
-        str[i] = inp.stride(i);
-        }
-      }
-    void assign(const mav_info_proto &other)
-      {
-      shp = other.shp;
-      str = other.str;
-      sz = other.sz;
-      }
-    /// Returns the total number of entries in the object.
-    size_t size() const { return sz; }
-    /// Returns the shape of the object.
-    const shape_t &shape() const { return shp; }
-    /// Returns the length along dimension \a i.
-    size_t shape(size_t i) const { return shp[i]; }
-    /// Returns the strides of the object.
-    const stride_t &stride() const { return str; }
-    /// Returns the stride along dimension \a i.
-    const ptrdiff_t &stride(size_t i) const { return str[i]; }
-    /// Returns true iff the last dimension has stride 1.
-    /**  Typically used for optimization purposes. */
-    bool last_contiguous() const
-      { return ((ndim==0) || (str.back()==1)); }
-    /** Returns true iff the object is C-contiguous, i.e. if the stride of the
-     *  last dimension is 1, the stride for the next-to-last dimension is the
-     *  shape of the last dimension etc. */
-    bool contiguous() const
-      {
-      ptrdiff_t stride=1;
-      for (size_t i=0; i<ndim; ++i)
-        {
-        if ((shp[ndim-1-i]!=1) && (str[ndim-1-i]!=stride))
-          return false;
-        stride *= ptrdiff_t(shp[ndim-1-i]);
-        }
-      return true;
-      }
-    /// Returns true iff this->shape and \a other.shape match.
-    bool conformable(const mav_info_proto &other) const
-      { return shp==other.shp; }
-    /// Returns true iff this->shape and \a other match.
-    bool conformable(const shape_t &other) const
-      { return shp==other; }
-    /// Returns the one-dimensional index of an entry from the given
-    /// multi-dimensional index tuple, taking strides into account.
-    template<typename... Ns> ptrdiff_t idx(Ns... ns) const
-      {
-      static_assert(ndim==sizeof...(ns), "incorrect number of indices");
-      return getIdx(0, ns...);
-      }
-    template<size_t nd2>
-    mav_info_proto<Tcontainer, nd2> extend_and_broadcast(const Tcontainer<size_t, nd2> &new_shape,
-      const vector<size_t> &axpos) const
-      {
-      static_assert(nd2>=ndim, "new shape smaller than original one");
-      MR_assert(axpos.size()==ndim, "bad axpos size");
-      Tcontainer<ptrdiff_t, nd2> new_stride;
-      fill(new_stride.begin(), new_stride.end(), 0);
-      Tcontainer<uint8_t, nd2> used;
-      fill(used.begin(), used.end(), 0);
-      for (size_t i=0; i<ndim; ++i)
-        {
-        MR_assert(axpos[i]<nd2, "bad axis number");
-        MR_assert(shp[i]==new_shape[axpos[i]], "axis length mismatch");
-        MR_assert(used[axpos[i]]==0, "repeated axis position");
-        used[axpos[i]]=1;
-        new_stride[axpos[i]] = str[i];
-        }
-      return mav_info_proto<Tcontainer, nd2>(new_shape, new_stride);
-      }
-    template<size_t nd2>
-    mav_info_proto<Tcontainer, nd2> extend_and_broadcast(const Tcontainer<size_t, nd2> &new_shape,
-      size_t firstaxis) const
-      {
-      vector<size_t> axpos(ndim);
-      std::iota(axpos.begin(), axpos.end(), firstaxis);
-      return extend_and_broadcast(new_shape, axpos);
-      }
-    void swap_axes(size_t ax0, size_t ax1)
-      {
-      MR_assert(ax0<ndim && ax1<ndim, "bad axes");
-      if (ax0==ax1) return;
-      swap(shp[ax0], shp[ax1]);
-      swap(str[ax0], str[ax1]);
-      }
-    mav_info_proto transpose(const shape_t &axes) const
-      {
-      shape_t shp2;
-      stride_t str2;
-      shape_t control;
-      for (auto &c:control) c=0;
-      for (size_t i=0; i<ndim; ++i)
-        {
-        MR_assert(axes[i]<ndim, "invalid axis number");
-        MR_assert(control[axes[i]]==0, "repeated axis");
-        control[axes[i]] = 1;
-        shp2[i] = shp[axes[i]];
-        str2[i] = str[axes[i]];
-        }
-      return mav_info_proto(shp2, str2);
-      }
-    mav_info_proto<Tcontainer, ndim+1> prepend_1() const
-      {
-      typename mav_info_proto<Tcontainer, ndim+1>::shape_t newshp;
-      typename mav_info_proto<Tcontainer, ndim+1>::stride_t newstr;
-      newshp[0] = 1;
-      newstr[0] = 0;
-      for (size_t i=0; i<ndim; ++i)
-        {
-        newshp[i+1] = shp[i];
-        newstr[i+1] = str[i];
-        }
-      return mav_info_proto<Tcontainer, ndim+1>(newshp, newstr);
-      }
-
-  protected:
-    template<size_t nd2> auto subdata(const vector<slice> &slices) const
-      {
-      MR_assert(slices.size()==ndim, "bad number of slices");
-      Tcontainer<size_t, nd2> nshp;
-      Tcontainer<ptrdiff_t, nd2> nstr;
-
-      // unnecessary, but gcc warns otherwise
-      for (size_t i=0; i<nd2; ++i) nshp[i]=nstr[i]=0;
-
-      size_t n0=0;
-      for (auto x:slices) if (x.beg==x.end) ++n0;
-      MR_assert(n0+nd2==ndim, "bad extent");
-      ptrdiff_t nofs=0;
-      for (size_t i=0, i2=0; i<ndim; ++i)
-        {
-        if (shp[i]==0)
-          {
-          MR_assert((slices[i].beg==0) && (slices[i].end==MAXIDX),
-            "bad subset");
-          nshp[i2]=0;
-          nstr[i2]=0;
-          ++i2;
-          }
-        else
-          {
-          MR_assert(slices[i].beg<shp[i], "bad subset");
-          nofs+=slices[i].beg*str[i];
-          if (slices[i].beg!=slices[i].end)
-            {
-            auto ext = slices[i].size(shp[i]);
-            MR_assert(slices[i].beg+(ext-1)*slices[i].step<shp[i], "bad subset");
-            nshp[i2]=ext; nstr[i2]=slices[i].step*str[i];
-            ++i2;
-            }
-          }
-        }
-      return make_tuple(mav_info_proto<Tcontainer, nd2>(nshp, nstr), nofs);
-      }
-  };
-
-template<size_t ndim> using mav_info = mav_info_proto<std::array, ndim>;
-
-template<typename T> class cfmav: public fmav_info, public cmembuf<T>
-  {
-  protected:
-    using tbuf = cmembuf<T>;
-    using tinfo = fmav_info;
-    using fmav_info::idx;
-
-    // NOTE: assert_compactness is false for a fully reversed contiguous array.
-    void assert_compactness() const
-      {
-      ptrdiff_t ofs=0;
-      for (size_t i=0; i<ndim(); ++i)
-        ofs += (ptrdiff_t(shp[i])-1)*str[i];
-      MR_assert(ofs+1==ptrdiff_t(size()), "array is not compact");
-      }
-
-  public:
-    using value_type = T;
-    using typename tinfo::shape_t;
-    using typename tinfo::stride_t;
-    using tbuf::raw, tbuf::data;
-
-
-  protected:
-    cfmav(const shape_t &shp_)
-      : tinfo(shp_), tbuf(size()) {}
-    cfmav(const shape_t &shp_, uninitialized_dummy)
-      : tinfo(shp_), tbuf(size(), UNINITIALIZED) {}
-    cfmav(const shape_t &shp_, PAGE_IN page_in)
-      : tinfo(shp_), tbuf(size(), page_in) {}
-    cfmav(const shape_t &shp_, const stride_t &str_, uninitialized_dummy)
-      : tinfo(shp_, str_), tbuf(size(), UNINITIALIZED)
-      { assert_compactness(); }
-    cfmav(const shape_t &shp_, const stride_t &str_, PAGE_IN page_in)
-      : tinfo(shp_, str_), tbuf(size(), page_in)
-      { assert_compactness(); }
-    cfmav(const fmav_info &info, const tbuf &buf)
-      : tinfo(info), tbuf(buf) {}
-    cfmav(const fmav_info &info, const T *d_, const tbuf &buf)
-      : tinfo(info), tbuf(d_, buf) {}
-
-  public:
-    cfmav() {}
-    cfmav(const T *d_, const shape_t &shp_, const stride_t &str_)
-      : tinfo(shp_, str_), tbuf(d_) {}
-    cfmav(const T *d_, const shape_t &shp_)
-      : tinfo(shp_), tbuf(d_) {}
-    cfmav(const T* d_, const tinfo &info)
-      : tinfo(info), tbuf(d_) {}
-
-    cfmav(const tbuf &buf, const shape_t &shp_, const stride_t &str_)
-      : tinfo(shp_, str_), tbuf(buf) {}
-
-    // no-op. Needed for template tricks.
-    cfmav to_fmav() const { return *this; }
-
-    void assign(const cfmav &other)
-      {
-      tinfo::assign(other);
-      tbuf::assign(other);
-      }
-
-    /// Returns the data entry at the given set of indices.
-    template<typename... Ns> const T &operator()(Ns... ns) const
-      { return raw(idx(ns...)); }
-    const T &operator()(const shape_t &ns) const
-      { return raw(idx(ns)); }
-    template<typename RAiter> const T& val(RAiter beg, RAiter end) const
-      { return raw(idxval(beg, end)); }
-
-    template<typename... Ns> void prefetch_r(Ns... ns) const
-      { cmembuf<T>::prefetch_r(idx(ns...)); }
-    void prefetch_r(const shape_t &ns) const
-      { cmembuf<T>::prefetch_r(idx(ns)); }
-
-    cfmav subarray(const vector<slice> &slices) const
-      {
-      auto [ninfo, nofs] = subdata(slices);
-      return cfmav(ninfo, tbuf::data()+nofs, *this);
-      }
-    cfmav extend_and_broadcast(const shape_t &new_shape, const shape_t &axpos) const
-      {
-      return cfmav(fmav_info::extend_and_broadcast(new_shape, axpos), *this);
-      }
-    cfmav extend_and_broadcast(const shape_t &new_shape, size_t firstaxis) const
-      {
-      return cfmav(fmav_info::extend_and_broadcast(new_shape, firstaxis), *this);
-      }
-    cfmav transpose(const shape_t &axes) const
-      {
-      return cfmav(static_cast<const tinfo *>(this)->transpose(axes),
-                   *static_cast<const tbuf *>(this));
-      }
-  };
-
-template<typename T> cfmav<T> subarray
-  (const cfmav<T> &arr, const vector<slice> &slices)
-  { return arr.subarray(slices); }
-
-template<typename T> class vfmav: public cfmav<T>
-  {
-  protected:
-    using tbuf = cmembuf<T>;
-    using tinfo = fmav_info;
-    using tinfo::shp, tinfo::str;
-    using fmav_info::idx;
-
-  public:
-    using value_type = T;
-    using typename tinfo::shape_t;
-    using typename tinfo::stride_t;
-    using tinfo::size, tinfo::shape, tinfo::stride;
-
-  protected:
-    vfmav(const fmav_info &info, const tbuf &buf)
-      : cfmav<T>(info, buf) {}
-    vfmav(const fmav_info &info, T *d_, const tbuf &buf)
-      : cfmav<T>(info, d_, buf) {}
-
-  public:
-    using tbuf::data, tinfo::ndim;
-    vfmav() {}
-    vfmav(T *d_, const fmav_info &info)
-      : cfmav<T>(d_, info) {}
-    vfmav(T *d_, const shape_t &shp_, const stride_t &str_)
-      : cfmav<T>(d_, shp_, str_) {}
-    vfmav(T *d_, const shape_t &shp_)
-      : cfmav<T>(d_, shp_) {}
-    vfmav(const shape_t &shp_)
-      : cfmav<T>(shp_) {}
-    vfmav(const shape_t &shp_, uninitialized_dummy)
-      : cfmav<T>(shp_, UNINITIALIZED) {}
-    vfmav(const shape_t &shp_, PAGE_IN page_in)
-      : cfmav<T>(shp_, page_in) {}
-    vfmav(const shape_t &shp_, const stride_t &str_, uninitialized_dummy)
-      : cfmav<T>(shp_, str_, UNINITIALIZED) {}
-    vfmav(const shape_t &shp_, const stride_t &str_, PAGE_IN page_in)
-      : cfmav<T>(shp_, str_, page_in) {}
-    vfmav(tbuf &buf, const shape_t &shp_, const stride_t &str_)
-      : cfmav<T>(buf, shp_, str_) {}
-
-    T *data() const
-     { return const_cast<T *>(tbuf::data()); }
-    template<typename I> T &raw(I i) const
-      { return data()[i]; }
-
-    // no-op. Needed for template tricks.
-    using cfmav<T>::to_fmav;
-    vfmav to_fmav() const { return *this; }
-
-    void assign(const vfmav &other)
-      {
-      fmav_info::assign(other);
-      cmembuf<T>::assign(other);
-      }
-
-    template<typename... Ns> T &operator()(Ns... ns) const
-      { return raw(idx(ns...)); }
-    T &operator()(const shape_t &ns) const
-      { return raw(idx(ns)); }
-    using cfmav<T>::val;
-    template<typename RAiter> T& val(RAiter beg, RAiter end) const
-      { return raw(idxval(beg, end)); }
-
-    using cfmav<T>::prefetch_r;
-    template<typename... Ns> void prefetch_w(Ns... ns) const
-      { cmembuf<T>::prefetch_w(idx(ns...)); }
-    void prefetch_r(const shape_t &ns) const
-      { cmembuf<T>::prefetch_w(idx(ns)); }
-
-    vfmav subarray(const vector<slice> &slices) const
-      {
-      auto [ninfo, nofs] = tinfo::subdata(slices);
-      return vfmav(ninfo, data()+nofs, *this);
-      }
-    /** Returns a writable fmav with the specified shape.
-     *  The strides are chosen in such a way that critical strides (multiples
-     *  of 4096 bytes) along any dimension are avoided, by enlarging the
-     *  allocated memory slightly if necessary.
-     *  \a init is forwarded to the constructor (e.g., UNINITIALIZED or
-     *  PAGE_IN). Without it, the array data is default-initialized. */
-    template<typename... Tinit>
-    static vfmav build_noncritical(const shape_t &shape, Tinit... init)
-      {
-      auto shape2 = noncritical_shape(shape, sizeof(T));
-      vfmav tmp(shape2, init...);
-      if (shape2==shape) return tmp;
-      vector<slice> slc(shape.size());
-      for (size_t i=0; i<shape.size(); ++i) slc[i] = slice(0, shape[i]);
-      return tmp.subarray(slc);
-      }
-    vfmav extend_and_broadcast(const shape_t &new_shape, const shape_t &axpos) const
-      {
-      return vfmav(fmav_info::extend_and_broadcast(new_shape, axpos), *this);
-      }
-    vfmav extend_and_broadcast(const shape_t &new_shape, size_t firstaxis) const
-      {
-      return vfmav(fmav_info::extend_and_broadcast(new_shape, firstaxis), *this);
-      }
-    vfmav transpose(const shape_t &axes) const
-      {
-      return vfmav(static_cast<const tinfo *>(this)->transpose(axes),
-                  *static_cast<const tbuf *>(this));
-      }
-  };
-
-template<typename T> vfmav<T> subarray
-  (const vfmav<T> &arr, const vector<slice> &slices)
-  { return arr.subarray(slices); }
-
-template<typename T, size_t ndim> class cmav: public mav_info<ndim>, public cmembuf<T>
-  {
-  protected:
-    template<typename T2, size_t nd2> friend class cmav;
-    template<typename T2, size_t nd2> friend class vmav;
-
-    using tinfo = mav_info<ndim>;
-    using tbuf = cmembuf<T>;
-    using tinfo::shp, tinfo::str;
-
-  public:
-    using value_type = T;
-    using typename tinfo::shape_t;
-    using typename tinfo::stride_t;
-    using tbuf::raw, tbuf::data;
-    using tinfo::contiguous, tinfo::size, tinfo::idx, tinfo::conformable;
-
-  protected:
-    cmav() {}
-    cmav(const shape_t &shp_, uninitialized_dummy)
-      : tinfo(shp_), tbuf(size(), UNINITIALIZED) {}
-    cmav(const shape_t &shp_, PAGE_IN page_in)
-      : tinfo(shp_), tbuf(size(), page_in) {}
-    cmav(const shape_t &shp_)
-      : tinfo(shp_), tbuf(size()) {}
-    cmav(const tbuf &buf, const shape_t &shp_, const stride_t &str_)
-      : tinfo(shp_, str_), tbuf(buf) {}
-    cmav(const tinfo &info, const T *d_, const tbuf &buf)
-      : tinfo(info), tbuf(d_, buf) {}
-    cmav(const tinfo &info, const tbuf &buf)
-      : tinfo(info), tbuf(buf) {}
-
-  public:
-    cmav(const T *d_, const shape_t &shp_, const stride_t &str_)
-      : tinfo(shp_, str_), tbuf(d_) {}
-    cmav(const T *d_, const shape_t &shp_)
-      : tinfo(shp_), tbuf(d_) {}
-    cmav(const cfmav<T> &inp)
-      : tinfo(inp), tbuf(inp) {}
-    void assign(const cmav &other)
-      {
-      mav_info<ndim>::assign(other);
-      cmembuf<T>::assign(other);
-      }
-    operator cfmav<T>() const
-      {
-      return cfmav<T>(*this, {shp.begin(), shp.end()}, {str.begin(), str.end()});
-      }
-    // Needed for template tricks.
-    cfmav<T> to_fmav() const { return operator cfmav<T>(); }
-
-    template<typename... Ns> const T &operator()(Ns... ns) const
-      { return raw(idx(ns...)); }
-
-    template<typename... Ns> void prefetch_r(Ns... ns) const
-      { cmembuf<T>::prefetch_r(idx(ns...)); }
-
-    template<size_t nd2> cmav<T,nd2> subarray(const vector<slice> &slices) const
-      {
-      auto [ninfo, nofs] = tinfo::template subdata<nd2> (slices);
-      return cmav<T,nd2> (ninfo, tbuf::data()+nofs, *this);
-      }
-    template<size_t nd2>
-    cmav<T,nd2> extend_and_broadcast(const array<size_t, nd2> &new_shape,
-                                     const vector<size_t> &axpos) const
-      {
-      return {tinfo::template extend_and_broadcast<nd2>(new_shape, axpos), *this};
-      }
-    template<size_t nd2> cmav<T,nd2>
-    extend_and_broadcast(const array<size_t, nd2> &new_shape, size_t firstaxis) const
-      {
-      return {tinfo::template extend_and_broadcast<nd2>(new_shape, firstaxis), *this};
-      }
-
-    static cmav build_uniform(const shape_t &shape, const T &value)
-      {
-      // Don't do this at home!
-      shape_t tshp;
-      tshp.fill(1);
-      cmav tmp(tshp);
-      const_cast<T &>(tmp.raw(0)) = value;
-      stride_t nstr;
-      nstr.fill(0);
-      return cmav(tmp, shape, nstr);
-      }
-    static cmav build_empty()
-      {
-      shape_t nshp;
-      nshp.fill(0);
-      return cmav(static_cast<T *>(nullptr), nshp);
-      }
-    cmav transpose(const shape_t &axes) const
-      {
-      return cmav(static_cast<const tinfo *>(this)->transpose(axes),
-                 *static_cast<const tbuf *>(this));
-      }
-    cmav<T, ndim+1> prepend_1() const
-      {
-      return cmav<T, ndim+1>(static_cast<const tinfo *>(this)->prepend_1(), *static_cast<const tbuf *>(this));
-      }
-    template<size_t ndim2> cmav<T, ndim2> reinterpret
-      (const typename cmav<T, ndim2>::shape_t &newshp,
-       const typename cmav<T, ndim2>::stride_t &newstr) const
-      {
-      return cmav<T, ndim2>(*static_cast<const tbuf *>(this), newshp, newstr);
-      }
-  };
-template<size_t nd2, typename T, size_t ndim> cmav<T,nd2> subarray
-  (const cmav<T, ndim> &arr, const vector<slice> &slices)
-  { return arr.template subarray<nd2>(slices); }
-
-template<typename T, size_t ndim> class vmav: public cmav<T, ndim>
-  {
-  protected:
-    template<typename T2, size_t nd2> friend class vmav;
-
-    using parent = cmav<T, ndim>;
-    using tinfo = mav_info<ndim>;
-    using tbuf = cmembuf<T>;
-    using tinfo::shp, tinfo::str;
-
-  public:
-    using value_type = T;
-    using typename tinfo::shape_t;
-    using typename tinfo::stride_t;
-    using tbuf::data;
-    using tinfo::contiguous, tinfo::size, tinfo::idx, tinfo::conformable;
-
-  protected:
-    vmav(const tinfo &info, T *d_, const tbuf &buf)
-      : parent(info, d_, buf) {}
-    vmav(const tinfo &info, const tbuf &buf)
-      : parent(info, buf) {}
-    vmav(const tbuf &buf, const shape_t &shp_, const stride_t &str_)
-      : parent(buf, shp_, str_){}
-
-  public:
-    vmav() {}
-    vmav(T *d_, const shape_t &shp_, const stride_t &str_)
-      : parent(d_, shp_, str_) {}
-    vmav(T *d_, const shape_t &shp_)
-      : parent(d_, shp_) {}
-    vmav(const shape_t &shp_)
-      : parent(shp_) {}
-    vmav(const shape_t &shp_, uninitialized_dummy)
-      : parent(shp_, UNINITIALIZED) {}
-    vmav(const shape_t &shp_, PAGE_IN page_in)
-      : parent(shp_, page_in) {}
-    vmav(const vfmav<T> &inp)
-      : parent(inp) {}
-
-    void assign(const vmav &other)
-      { parent::assign(other); }
-    void unassign()
-      { assign(vmav()); }
-    using tinfo::swap_axes;
-    operator vfmav<T>() const
-      {
-      return vfmav<T>(*const_cast<tbuf *>(static_cast<const tbuf *>(this)), {shp.begin(), shp.end()}, {str.begin(), str.end()});
-      }
-    // Needed for template tricks.
-    using cmav<T, ndim>::to_fmav;
-    vfmav<T> to_fmav() const { return operator vfmav<T>(); }
-
-    template<typename... Ns> T &operator()(Ns... ns) const
-      { return const_cast<T &>(parent::operator()(ns...)); }
-
-    using parent::prefetch_r;
-    template<typename... Ns> void prefetch_w(Ns... ns) const
-      { cmembuf<T>::prefetch_w(idx(ns...)); }
-
-    template<size_t nd2> vmav<T,nd2> subarray(const vector<slice> &slices) const
-      {
-      auto [ninfo, nofs] = tinfo::template subdata<nd2> (slices);
-      return vmav<T,nd2> (ninfo, data()+nofs, *this);
-      }
-
-    T *data() const
-     { return const_cast<T *>(tbuf::data()); }
-    // read access to element #i
-    template<typename I> T &raw(I i) const
-      { return data()[i]; }
-
-    static vmav build_empty()
-      {
-      shape_t nshp;
-      nshp.fill(0);
-      return vmav(static_cast<T *>(nullptr), nshp);
-      }
-
-    template<typename... Tinit>
-    static vmav build_noncritical(const shape_t &shape, Tinit... init)
-      {
-      auto shape2 = noncritical_shape(shape, sizeof(T));
-      vmav tmp(shape2, init...);
-      if (shape2==shape) return tmp;
-      vector<slice> slc(ndim);
-      for (size_t i=0; i<ndim; ++i) slc[i] = slice(0, shape[i]);
-      return tmp.subarray<ndim>(slc);
-      }
-    vmav transpose(const shape_t &axes) const
-      {
-      return vmav(static_cast<const tinfo *>(this)->transpose(axes),
-                 *static_cast<const tbuf *>(this));
-      }
-    vmav<T, ndim+1> prepend_1() const
-      {
-      return vmav<T, ndim+1>(static_cast<const tinfo *>(this)->prepend_1(), *static_cast<const tbuf *>(this));
-      }
-    template<size_t ndim2> vmav<T, ndim2> reinterpret
-      (const typename vmav<T, ndim2>::shape_t &newshp,
-       const typename vmav<T, ndim2>::stride_t &newstr) const
-      {
-      return vmav<T, ndim2>(*static_cast<const tbuf *>(this), newshp, newstr);
-      }
-  };
-
-template<size_t nd2, typename T, size_t ndim> vmav<T,nd2> subarray
-  (const vmav<T, ndim> &arr, const vector<slice> &slices)
-  { return arr.template subarray<nd2>(slices); }
-
-#else
+#ifndef DUCC0_CPP17_MODE
 /// Optional initialization argument of the allocating array constructors:
 /// UNINITIALIZED or PAGE_IN(nthreads). Without one, entries are value-initialized.
 template<typename T> concept mav_init
   = same_as<T, uninitialized_dummy> || same_as<T, PAGE_IN>;
+#endif
 
 // C-contiguous strides for shape \a shp, written to \a str
 template<size_t Extent> inline void shape2stride(span<const size_t, Extent> shp, span<ptrdiff_t, Extent> str)
   {
   ptrdiff_t stride=1;
-  if constexpr (Extent==std::dynamic_extent)
+  if constexpr (Extent==dynamic_extent)
     {
     MR_assert(shp.size()==str.size(), "dimensions mismatch");
     for (size_t i=shp.size(); i>0; --i)
@@ -1112,7 +282,7 @@ template<size_t N> inline size_t shape_size(const array<size_t, N> &shp)
 template<size_t Extent> inline bool is_contiguous(span<const size_t, Extent> shp, span<const ptrdiff_t, Extent> str)
   {
   ptrdiff_t stride=1;
-  if constexpr (Extent==std::dynamic_extent)
+  if constexpr (Extent==dynamic_extent)
     {
     MR_assert(shp.size()==str.size(), "dimensions mismatch");
     for (size_t i=shp.size(); i>0; --i)
@@ -1131,7 +301,7 @@ template<size_t Extent> inline bool is_contiguous(span<const size_t, Extent> shp
   }
 
 // Offset of the entry at multi-index \a ns for strides \a str
-template<integral... Ns> inline ptrdiff_t strided_idx(
+template<DUCC0_INTEGRAL... Ns> inline ptrdiff_t strided_idx(
   [[maybe_unused]] span<const ptrdiff_t> str, Ns... ns)
   {
   ptrdiff_t res=0;
@@ -1175,7 +345,15 @@ inline void transpose_info(span<const size_t> shp, span<const ptrdiff_t> str,
 
 /// Number of dimensions that remain after applying \a slices
 inline size_t subdata_ndim(span<const slice> slices)
+#ifdef DUCC0_CPP17_MODE
+  {
+  size_t res=0;
+  for (const auto &s: slices) if (s.beg!=s.end) ++res;
+  return res;
+  }
+#else
   { return size_t(ranges::count_if(slices, [](const slice &x){ return x.beg!=x.end; })); }
+#endif
 
 // Returns the offset; writes the output shape/stride (sized by the caller)
 inline ptrdiff_t subdata_info(span<const size_t> shp, span<const ptrdiff_t> str,
@@ -1238,7 +416,11 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
   {
   public:
     static constexpr bool dyn = (R==dynamic_rank);
+#ifdef DUCC0_CPP17_MODE
+    template<typename Arg> static constexpr size_t newR (Arg val) { return dyn ? R : val; }
+#else
     static constexpr size_t newR (auto val) { return dyn ? R : val; }
+#endif
     using shape_t  = conditional_t<dyn, vector<size_t>,    Tcontainer<size_t, R>   >;
     using stride_t = conditional_t<dyn, vector<ptrdiff_t>, Tcontainer<ptrdiff_t, R>>;
 
@@ -1264,7 +446,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       : shp(shape_), str(stride_), sz(shape_size(shp))
       { MR_assert(shp.size()==str.size(), "dimensions mismatch"); }
     /// Same, taking over the storage of \a shape_ and \a stride_.
-    mav_info_proto(shape_t &&shape_, stride_t &&stride_) requires dyn
+    mav_info_proto(shape_t &&shape_, stride_t &&stride_) DUCC0_REQUIRES(dyn)
       : shp(std::move(shape_)), str(std::move(stride_)), sz(shape_size(shp))
       { MR_assert(shp.size()==str.size(), "dimensions mismatch"); }
     /// Constructs an object with the given shape and computes the strides
@@ -1274,13 +456,22 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
     /// Converts between fixed and dynamic rank: implicitly towards dynamic
     /// rank, explicitly (with a runtime check) towards fixed rank.
     template<template<typename, size_t> typename Tc2, size_t R2>
-      requires (dyn || (R2==dynamic_rank))
+      DUCC0_REQUIRES (dyn || (R2==dynamic_rank))
+#ifdef DUCC0_CPP17_MODE
+    mav_info_proto(const mav_info_proto<Tc2, R2> &other)
+#else
     explicit(!dyn) mav_info_proto(const mav_info_proto<Tc2, R2> &other)
+#endif
       : shp(zeros<shape_t>(other.ndim())), str(zeros<stride_t>(other.ndim())),
         sz(other.size())
       {
+#ifdef DUCC0_CPP17_MODE
+      copy(other.shape().begin(), other.shape().end(), shp.begin());
+      copy(other.stride().begin(), other.stride().end(), str.begin());
+#else
       ranges::copy(other.shape(), shp.begin());
       ranges::copy(other.stride(), str.begin());
+#endif
       }
     void assign(const mav_info_proto &other)
       {
@@ -1317,7 +508,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       { return shp==other; }
     /// Returns the one-dimensional index of an entry from the given
     /// multi-dimensional index tuple, taking strides into account.
-    template<integral... Ns> ptrdiff_t idx(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> ptrdiff_t idx(Ns... ns) const
       {
       if constexpr (dyn)
         MR_assert(ndim()==sizeof...(ns), "incorrect number of indices");
@@ -1327,7 +518,11 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       }
     ptrdiff_t idx(const shape_t &ns) const
       { return idxval(ns.begin(), ns.end()); }
+#ifdef DUCC0_CPP17_MODE
+    template<typename RAiter> ptrdiff_t idxval(RAiter beg, RAiter end) const
+#else
     template<random_access_iterator RAiter> ptrdiff_t idxval(RAiter beg, RAiter end) const
+#endif
       {
       MR_assert(ndim()==size_t(end-beg), "incorrect number of indices");
       ptrdiff_t res = 0;
@@ -1335,7 +530,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       return res;
       }
     /// Returns the common broadcast shape of *this and \a shp2
-    shape_t bcast_shape(const shape_t &shp2) const requires dyn
+    shape_t bcast_shape(const shape_t &shp2) const DUCC0_REQUIRES(dyn)
       {
       shape_t res(max(shp.size(), shp2.size()), 1);
       for (size_t i=0; i<shp.size(); ++i)
@@ -1351,7 +546,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
         }
       return res;
       }
-    void bcast_to_shape(const shape_t &shp2) requires dyn
+    void bcast_to_shape(const shape_t &shp2) DUCC0_REQUIRES(dyn)
       {
       MR_assert(shp2.size()>=shp.size(), "cannot reduce dimensionality");
       stride_t newstr(shp2.size(), 0);
@@ -1409,8 +604,13 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       auto newshp = zeros<typename res_t::shape_t>(ndim()+1);
       auto newstr = zeros<typename res_t::stride_t>(ndim()+1);
       newshp[0] = 1;
+#ifdef DUCC0_CPP17_MODE
+      copy(shp.begin(), shp.end(), newshp.begin()+1);
+      copy(str.begin(), str.end(), newstr.begin()+1);
+#else
       ranges::copy(shp, newshp.begin()+1);
       ranges::copy(str, newstr.begin()+1);
+#endif
       return res_t(newshp, newstr);
       }
 
@@ -1496,8 +696,12 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       : tinfo(shp_, str_), tbuf(buf) {}
     /// Converts between fixed and dynamic rank: implicitly towards dynamic
     /// rank, explicitly (with a runtime check) towards fixed rank.
-    template<size_t R2> requires ((R2!=R) && (dyn || (R2==dynamic_rank)))
+    template<size_t R2> DUCC0_REQUIRES ((R2!=R) && (dyn || (R2==dynamic_rank)))
+#ifdef DUCC0_CPP17_MODE
+    cmav(const cmav<T, R2> &other)
+#else
     explicit(!dyn) cmav(const cmav<T, R2> &other)
+#endif
       : tinfo(other), tbuf(other) {}
 
     // no-op. Needed for template tricks.
@@ -1510,14 +714,18 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       }
 
     /// Returns the data entry at the given set of indices.
-    template<integral... Ns> const T &operator()(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> const T &operator()(Ns... ns) const
       { return raw(idx(ns...)); }
     const T &operator()(const shape_t &ns) const
       { return raw(idx(ns)); }
+#ifdef DUCC0_CPP17_MODE
+    template<typename RAiter> const T& val(RAiter beg, RAiter end) const
+#else
     template<random_access_iterator RAiter> const T& val(RAiter beg, RAiter end) const
+#endif
       { return raw(idxval(beg, end)); }
 
-    template<integral... Ns> void prefetch_r(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> void prefetch_r(Ns... ns) const
       { tbuf::prefetch_r(idx(ns...)); }
     void prefetch_r(const shape_t &ns) const
       { tbuf::prefetch_r(idx(ns)); }
@@ -1530,11 +738,12 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slices);
       return {std::move(ninfo), data()+nofs, *this};
       }
+#if 0
     /// View of a sub-array, in the style of std::submdspan: an integer
     /// selects one index and drops the axis, a slice keeps the axis
     /// (slice() keeps all of it). For fixed rank, the result rank is
     /// computed at compile time; for dynamic rank, it stays dynamic.
-    template<typename... S> requires (((integral<S> || same_as<S, slice>) && ...)
+    template<typename... S> DUCC0_REQUIRES (((DUCC0_INTEGRAL<S> || same_as<S, slice>) && ...)
       && (dyn || (sizeof...(S)==R)))
     auto sub(S... s) const
       {
@@ -1543,6 +752,7 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slc);
       return cmav<T, nd2>(std::move(ninfo), data()+nofs, *this);
       }
+#endif
     /// The result has the rank of \a new_shape.
     template<typename Tshp> [[nodiscard]] cmav<T, rank_of<Tshp>> extend_and_broadcast
       (const Tshp &new_shape, const vector<size_t> &axpos) const
@@ -1555,12 +765,16 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       {
       // one-element buffer, broadcast to the full shape via zero strides
       auto tshp = zeros<shape_t>(shape.size());
+#ifdef DUCC0_CPP17_MODE
+      fill(tshp.begin(), tshp.end(), 1);
+#else
       ranges::fill(tshp, 1);
+#endif
       cmav tmp(tshp);
       const_cast<T &>(tmp.raw(0)) = value;
       return cmav(tmp, shape, zeros<stride_t>(shape.size()));
       }
-    static cmav build_empty() requires (!dyn)
+    static cmav build_empty() DUCC0_REQUIRES (!dyn)
       { return cmav(static_cast<T *>(nullptr), shape_t{}); }
     [[nodiscard]] cmav transpose(const shape_t &axes) const
       { return cmav(tinfo::transpose(axes), *this); }
@@ -1632,8 +846,12 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
       : parent(other, shp_, str_) {}
     /// Converts between fixed and dynamic rank: implicitly towards dynamic
     /// rank, explicitly (with a runtime check) towards fixed rank.
-    template<size_t R2> requires ((R2!=R) && (dyn || (R2==dynamic_rank)))
+    template<size_t R2> DUCC0_REQUIRES ((R2!=R) && (dyn || (R2==dynamic_rank)))
+#ifdef DUCC0_CPP17_MODE
+    vmav(const vmav<T, R2> &other)
+#else
     explicit(!dyn) vmav(const vmav<T, R2> &other)
+#endif
       : parent(other) {}
 
     void assign(const vmav &other)
@@ -1643,15 +861,19 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
     // Needed for template tricks.
     vmav<T, dynamic_rank> to_fmav() const { return *this; }
 
-    template<integral... Ns> T &operator()(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> T &operator()(Ns... ns) const
       { return raw(idx(ns...)); }
     T &operator()(const shape_t &ns) const
       { return raw(idx(ns)); }
+#ifdef DUCC0_CPP17_MODE
+    template<typename RAiter> T &val(RAiter beg, RAiter end) const
+#else
     template<random_access_iterator RAiter> T &val(RAiter beg, RAiter end) const
+#endif
       { return raw(idxval(beg, end)); }
 
     using parent::prefetch_r;
-    template<integral... Ns> void prefetch_w(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> void prefetch_w(Ns... ns) const
       { tbuf::prefetch_w(idx(ns...)); }
     void prefetch_w(const shape_t &ns) const
       { tbuf::prefetch_w(idx(ns)); }
@@ -1662,24 +884,26 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slices);
       return {std::move(ninfo), data()+nofs, *this};
       }
+#if 0
     /// Writable counterpart of cmav::sub().
-    template<typename... S> requires (((integral<S> || same_as<S, slice>) && ...)
+    template<typename... S> DUCC0_REQUIRES (((DUCC0_INTEGRAL<S> || same_as<S, slice>) && ...)
       && (dyn || (sizeof...(S)==R)))
     auto sub(S... s) const
       {
-      constexpr size_t nd2 = newR((size_t(!integral<S>) + ... + 0));
+      constexpr size_t nd2 = newR((size_t(!DUCC0_INTEGRAL<S>) + ... + 0));
       const array<slice, sizeof...(S)> slc{slice(s)...};
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slc);
       return vmav<T, nd2>(std::move(ninfo), data()+nofs, *this);
       }
+#endif
 
     T *data() const
      { return tbuf::ptr.get(); }
     // read access to element #i
-    template<integral I> T &raw(I i) const
+    template<DUCC0_INTEGRAL I> T &raw(I i) const
       { return data()[i]; }
 
-    static vmav build_empty() requires (!dyn)
+    static vmav build_empty() DUCC0_REQUIRES (!dyn)
       { return vmav(static_cast<T *>(nullptr), shape_t{}); }
 
     /** Returns a writable array with the specified shape.
@@ -1688,7 +912,11 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
      *  allocated memory slightly if necessary.
      *  \a init is forwarded to the constructor (e.g., UNINITIALIZED or
      *  PAGE_IN). Without it, the array data is default-initialized. */
-    template<mav_init... Tinit> requires (sizeof...(Tinit)<=1)
+#ifdef DUCC0_CPP17_MODE
+    template<typename... Tinit>
+#else
+    template<mav_init... Tinit> DUCC0_REQUIRES (sizeof...(Tinit)<=1)
+#endif
     static vmav build_noncritical(const shape_t &shape, Tinit... init)
       {
       auto shape2 = noncritical_shape(shape, sizeof(T));
@@ -1719,7 +947,6 @@ template<typename T> vfmav<T> subarray
 template<size_t nd2, typename T, size_t ndim> vmav<T,nd2> subarray
   (const vmav<T, ndim> &arr, const vector<slice> &slices)
   { return arr.template subarray<nd2>(slices); }
-#endif
 
 // various operations involving fmav objects of the same shape -- experimental
 
