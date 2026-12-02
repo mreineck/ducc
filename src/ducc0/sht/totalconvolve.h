@@ -54,7 +54,7 @@ namespace detail_totalconvolve {
 
 using namespace std;
 
-template<fp_scalar T> class ConvolverPlan
+template<DUCC0_FPSCALAR T> class ConvolverPlan
   {
   protected:
     constexpr static auto vlen = min<size_t>(8, native_simd<T>::size());
@@ -83,7 +83,7 @@ template<fp_scalar T> class ConvolverPlan
       return fct;
       }
 
-    template<fp_scalar Tloc> quick_array<uint32_t> getIdx(const cmav<Tloc,1> &theta,
+    template<DUCC0_FPSCALAR Tloc> quick_array<uint32_t> getIdx(const cmav<Tloc,1> &theta,
       const cmav<Tloc,1> &phi, const cmav<Tloc,1> &psi,
       size_t patch_ntheta, size_t patch_nphi, size_t itheta0, size_t iphi0, size_t supp) const
       {
@@ -529,7 +529,7 @@ template<fp_scalar T> class ConvolverPlan
       getPlane(vslm, vblm, mbeam, planes);
       }
 
-    template<fp_scalar Tloc> void interpol(const cmav<T,3> &cube, size_t itheta0,
+    template<DUCC0_FPSCALAR Tloc> void interpol(const cmav<T,3> &cube, size_t itheta0,
       size_t iphi0, const cmav<Tloc,1> &theta, const cmav<Tloc,1> &phi,
       const cmav<Tloc,1> &psi, const vmav<T,1> &signal) const
       {
@@ -537,7 +537,7 @@ template<fp_scalar T> class ConvolverPlan
       interpolx<maxsupp>(kernel->support(), cube, itheta0, iphi0, theta, phi, psi, signal);
       }
 
-    template<fp_scalar Tloc> void deinterpol(const vmav<T,3> &cube, size_t itheta0,
+    template<DUCC0_FPSCALAR Tloc> void deinterpol(const vmav<T,3> &cube, size_t itheta0,
       size_t iphi0, const cmav<Tloc,1> &theta, const cmav<Tloc,1> &phi,
       const cmav<Tloc,1> &psi, const cmav<T,1> &signal) const
       {

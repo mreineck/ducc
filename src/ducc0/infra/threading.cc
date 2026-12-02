@@ -56,7 +56,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <atomic>
 #include <exception>
 #include <utility>
-#if __has_include(<latch>)
+#ifndef DUCC0_CPP17_MODE
 #include <latch>
 #endif
 
@@ -82,7 +82,7 @@ namespace DUCC0_NAMESPACE {
 
 namespace detail_threading {
 
-#if __has_include(<latch>)
+#ifdef DUCC0_CPP17_MODE
 using std::latch;
 #else
 class latch

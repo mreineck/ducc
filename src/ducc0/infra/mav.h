@@ -1216,6 +1216,7 @@ using detail_mav::cfmav;
 using detail_mav::vfmav;
 using detail_mav::cmav;
 using detail_mav::vmav;
+using detail_mav::subarray;
 using detail_mav::mav_apply;
 using detail_mav::mav_apply_reduce;
 using detail_mav::flexible_mav_apply;

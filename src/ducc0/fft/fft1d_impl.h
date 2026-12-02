@@ -62,7 +62,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <memory>
 #include <array>
-#if __has_include(<bit>)
+#ifndef DUCC0_CPP17_MODE
 #include <bit>
 #endif
 #include <cstddef>
@@ -89,7 +89,7 @@ using namespace std;
 
 namespace {
 
-#if (!__has_include(<bit>))
+#ifdef DUCC0_CPP17_MODE
 // replacements for std::type_identity and std::countr_zero (C++20)
 template<typename T> struct type_identity { using type = T; };
 template<typename T> using type_identity_t = typename type_identity<T>::type;
@@ -236,7 +236,7 @@ struct ct_cs { long double c, s; };
    just double (e.g. on arm64 macOS), so the angle is reduced exactly, in
    integers, to the nearest quarter turn q, and the Taylor series of the rest
    (|x|<=pi/4) is summed from the smallest term: at most 1.6 ulp in double. */
-consteval ct_cs ct_sincos(size_t num, size_t den)
+DUCC0_CONSTEVAL ct_cs ct_sincos(size_t num, size_t den)
   {
   num %= den;
   size_t q = (8*num+den)/(2*den);
@@ -249,13 +249,13 @@ consteval ct_cs ct_sincos(size_t num, size_t den)
   const ct_cs res[4] = {{c,s}, {-s,c}, {-c,-s}, {s,-c}};
   return res[q&3];
   }
-consteval bool ct_isprime(size_t n)
+DUCC0_CONSTEVAL bool ct_isprime(size_t n)
   {
   for (size_t d=2; d*d<=n; ++d) if (n%d==0) return false;
   return n>1;
   }
 // first factor R1 of the split R=R1*R2 used by the codelet
-consteval size_t ct_split(size_t n)
+DUCC0_CONSTEVAL size_t ct_split(size_t n)
   {
   size_t res=1;  // largest divisor d>1 with d*d<=n
   for (size_t d=2; d*d<=n; ++d) if (n%d==0) res=d;
@@ -263,7 +263,7 @@ consteval size_t ct_split(size_t n)
   }
 template<size_t R, typename Tfs> struct SingletonTab
   { Tfs c[(R-1)/2][(R-1)/2], s[(R-1)/2][(R-1)/2]; };
-template<size_t R, typename Tfs> consteval SingletonTab<R,Tfs> ct_singleton()
+template<size_t R, typename Tfs> DUCC0_CONSTEVAL SingletonTab<R,Tfs> ct_singleton()
   {
   SingletonTab<R,Tfs> res{};
   for (size_t j=0; j<(R-1)/2; ++j)
