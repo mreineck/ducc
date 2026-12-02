@@ -392,9 +392,9 @@ template<typename T, size_t len> T reduce(const vtp<T, len> &v, std::regular_inv
   return res;
   }
 #ifdef DUCC0_CPP17_MODE
-template<typename T, size_t vlen> vtp<T, vlen> apply(vtp<T, vlen> in, std::invocable<T> auto func)
-#else
 template<typename T, size_t vlen, typename Func> vtp<T, vlen> apply(vtp<T, vlen> in, Func func)
+#else
+template<typename T, size_t vlen> vtp<T, vlen> apply(vtp<T, vlen> in, std::invocable<T> auto func)
 #endif
   {
   vtp<T, vlen> res;
