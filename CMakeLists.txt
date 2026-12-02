@@ -8,12 +8,15 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 if(DEFINED ENV{DUCC0_CPP17})
     set (CPP17 ON)
-    set (DEFS ${DEFS} DUCC0_CPP17_MODE)
 else()
     set (CPP17 OFF)
 endif()
 
+# TEMPORARY for CI experiment!
+set (CPP17 ON)
+
 if (CPP17)
+    set (DEFS ${DEFS} DUCC0_CPP17_MODE)
     set(CMAKE_CXX_STANDARD 17)
 else()
     set(CMAKE_CXX_STANDARD 20)
