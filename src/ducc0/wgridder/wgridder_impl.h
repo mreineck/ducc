@@ -1798,7 +1798,7 @@ timers.pop();
       }
   };
 
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, typename Tms_in, DUCC0_FPSCALAR Timg> requires (sizeof(Tacc)>=sizeof(Tcalc))
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, typename Tms_in, DUCC0_FPSCALAR Timg> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc))
   void ms2dirty_bda(
     const cmav<double,2> &uvw,                        // (nrows,3)
     const cmav<uint64_t,1> &freqlist_id,              // (nrows),
@@ -1819,7 +1819,7 @@ template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, typename
     pixsize_y, epsilon, do_wgridding, nthreads, verbosity, flip_u, flip_v, flip_w,
     divide_by_n, sigma_min, sigma_max, center_x, center_y, allow_nshift);
   }
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, typename Tms_in, DUCC0_FPSCALAR Timg> requires (sizeof(Tacc)>=sizeof(Tcalc)) void ms2dirty(const cmav<double,2> &uvw,
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, typename Tms_in, DUCC0_FPSCALAR Timg> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc)) void ms2dirty(const cmav<double,2> &uvw,
   const cmav<double,1> &freq, const Tms_in &ms,
   const cmav<Tms,2> &wgt_, const cmav<uint8_t,2> &mask_, double pixsize_x, double pixsize_y, double epsilon,
   bool do_wgridding, size_t nthreads, const vmav<Timg,2> &dirty, size_t verbosity,
@@ -1836,7 +1836,7 @@ template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, typename
     divide_by_n, sigma_min, sigma_max, center_x, center_y, allow_nshift);
   }
 
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, DUCC0_FPSCALAR Timg> requires (sizeof(Tacc)>=sizeof(Tcalc))
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, DUCC0_FPSCALAR Timg> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc))
   void dirty2ms_bda(
     const cmav<double,2> &uvw,
     const cmav<uint64_t,1> &freqlist_id,              // (nrows),
@@ -1856,7 +1856,7 @@ template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, DUCC0_FP
     pixsize_y, epsilon, do_wgridding, nthreads, verbosity, flip_u, flip_v, flip_w,
     divide_by_n, sigma_min, sigma_max, center_x, center_y, allow_nshift);
   }
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, DUCC0_FPSCALAR Timg> requires (sizeof(Tacc)>=sizeof(Tcalc)) void dirty2ms(const cmav<double,2> &uvw,
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tms, DUCC0_FPSCALAR Timg> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc)) void dirty2ms(const cmav<double,2> &uvw,
   const cmav<double,1> &freq, const cmav<Timg,2> &dirty,
   const cmav<Tms,2> &wgt_, const cmav<uint8_t,2> &mask_, double pixsize_x, double pixsize_y,
   double epsilon, bool do_wgridding, size_t nthreads, const vmav<complex<Tms>,2> &ms,

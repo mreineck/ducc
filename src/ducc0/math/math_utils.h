@@ -36,7 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
-#if __has_include(<bit>)
+#ifndef DUCC0_CPP17_MODE
 #include <bit>
 #endif
 
@@ -93,7 +93,7 @@ template<typename I> inline uint32_t isqrt (I arg)
 /*! Returns the largest integer \a n that fulfills \a 2^n<=arg. */
 template<typename I> inline unsigned int ilog2 (I arg)
   {
-#if __has_include(<bit>)
+#ifndef DUCC0_CPP17_MODE
   if (arg<2) return 0;
   using U = typename make_unsigned<I>::type;
   return bit_width<U>(arg)-1;

@@ -82,7 +82,7 @@ namespace DUCC0_NAMESPACE {
 
 namespace detail_threading {
 
-#ifdef DUCC0_CPP17_MODE
+#ifndef DUCC0_CPP17_MODE
 using std::latch;
 #else
 class latch

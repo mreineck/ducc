@@ -327,7 +327,7 @@ size_t krn_id;
   };
 
 
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc)) class Nufft:
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tcoord> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc)) class Nufft:
   public Nufft_ancestor<Tcalc, Tacc>
   {
   private:
@@ -501,7 +501,7 @@ template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tcoord> requi
       }
   };
 
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC0_FPSCALAR Tgrid, DUCC0_FPSCALAR Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc))
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC0_FPSCALAR Tgrid, DUCC0_FPSCALAR Tcoord> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc))
   void nu2u(const cmav<Tcoord,2> &coord, const cmav<complex<Tpoints>,1> &points,
     bool forward, double epsilon, size_t nthreads,
     const vfmav<complex<Tgrid>> &uniform, size_t verbosity,
@@ -514,7 +514,7 @@ template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC
     epsilon, nthreads, sigma_min, sigma_max, periodicity, fft_order);
   nufft.nu2u(forward, verbosity, coord, points, uniform);
   }
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC0_FPSCALAR Tgrid, DUCC0_FPSCALAR Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc))
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC0_FPSCALAR Tgrid, DUCC0_FPSCALAR Tcoord> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc))
   void u2nu(const cmav<Tcoord,2> &coord, const cfmav<complex<Tgrid>> &uniform,
     bool forward, double epsilon, size_t nthreads,
     const vmav<complex<Tpoints>,1> &points, size_t verbosity,
@@ -567,7 +567,7 @@ template<typename T> auto get_mid_hdelta (const cmav<T,2> &v, size_t nthreads)
   return make_tuple(v1,v2);
   }
 
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC0_FPSCALAR Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc)) class Nufft3
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC0_FPSCALAR Tcoord> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc)) class Nufft3
   {
   private:
     vmav<complex<Tpoints>,1> fact_in, fact_out;
@@ -713,7 +713,7 @@ template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC
       }
   };
 
-template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC0_FPSCALAR Tcoord> requires (sizeof(Tacc)>=sizeof(Tcalc))
+template<DUCC0_FPSCALAR Tcalc, DUCC0_FPSCALAR Tacc, DUCC0_FPSCALAR Tpoints, DUCC0_FPSCALAR Tcoord> DUCC0_REQUIRES (sizeof(Tacc)>=sizeof(Tcalc))
   void nu2nu(const cmav<Tcoord,2> &coord_in, const cmav<complex<Tpoints>,1> &points_in,
     bool forward, double epsilon, size_t nthreads,
     const cmav<Tcoord,2> &coord_out, const vmav<complex<Tpoints>,1> &points_out, size_t verbosity,
