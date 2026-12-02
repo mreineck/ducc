@@ -254,14 +254,26 @@ template<size_t Extent> inline void shape2stride(span<const size_t, Extent> shp,
       stride*=ptrdiff_t(shp[i-1]);
       }
   }
+#ifdef DUCC0_CPP17_MODE
+template<size_t N, size_t ...Is> inline void shape2stride_impl(const array<size_t, N> &shp,
+  array<ptrdiff_t, N> &str, index_sequence<Is...>)
+  {
+  [[maybe_unused]] ptrdiff_t stride=1;
+  ((str[N-1-Is]=stride, stride*=ptrdiff_t(shp[N-1-Is])), ...);
+  }
+#endif
 template<size_t N> inline void shape2stride(const array<size_t, N> &shp,
   array<ptrdiff_t, N> &str)
   {
+#ifdef DUCC0_CPP17_MODE
+  shape2stride_impl(shp, str, make_index_sequence<N>{});
+#else
   [&]<size_t... Is>(index_sequence<Is...>)
     {
     [[maybe_unused]] ptrdiff_t stride=1;
     ((str[N-1-Is]=stride, stride*=ptrdiff_t(shp[N-1-Is])), ...);
     }(make_index_sequence<N>{});
+#endif
   }
 
 // Number of entries of an array with shape \a shp
@@ -273,10 +285,19 @@ inline size_t shape_size(span<const size_t> shp)
 #else
   { return ranges::fold_left(shp, size_t(1), multiplies<>()); }
 #endif
+#ifdef DUCC0_CPP17_MODE
+template<size_t N, size_t ...Is> inline size_t shape_size_impl(
+  const array<size_t, N> &shp, index_sequence<Is...>)
+  { return (size_t(1) * ... * shp[Is]); }
+#endif
 template<size_t N> inline size_t shape_size(const array<size_t, N> &shp)
   {
+#ifdef DUCC0_CPP17_MODE
+  return shape_size_impl(shp, make_index_sequence<N>{});
+#else
   return [&]<size_t... Is>(index_sequence<Is...>)
     { return (size_t(1) * ... * shp[Is]); }(make_index_sequence<N>{});
+#endif
   }
 
 template<size_t Extent> inline bool is_contiguous(span<const size_t, Extent> shp, span<const ptrdiff_t, Extent> str)
@@ -1228,6 +1249,14 @@ template<typename T, size_t ndim>
   mavref<T, ndim> make_mavref(const mav_info<ndim> &info_, T *d_)
   { return mavref<T, ndim>(info_, d_); }
 
+#ifdef DUCC0_CPP17_MODE
+template<typename Tptrs, typename Tinfos, size_t... Is>
+  auto make_mavrefs(const Tptrs &ptrs, const Tinfos &infos, index_sequence<Is...>)
+  { return make_tuple(make_mavref(get<Is>(infos), get<Is>(ptrs))...); }
+template<typename Tptrs, typename Tinfos>
+  auto make_mavrefs(const Tptrs &ptrs, const Tinfos &infos)
+  { return make_mavrefs(ptrs, infos, make_index_sequence<tuple_size_v<Tptrs>>()); }
+#else
 template<typename Tptrs, typename Tinfos>
   auto make_mavrefs(const Tptrs &ptrs, const Tinfos &infos)
   {
@@ -1235,6 +1264,7 @@ template<typename Tptrs, typename Tinfos>
     { return make_tuple(make_mavref(get<Is>(infos), get<Is>(ptrs))...); }
     (make_index_sequence<tuple_size_v<Tptrs>>{});
   }
+#endif
 
 template<size_t ndim> auto make_infos(const fmav_info &info)
   {

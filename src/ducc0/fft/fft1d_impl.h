@@ -153,7 +153,7 @@ template <typename Tfs> class cfftp1: public cfftpass<Tfs>
 #endif
 // if the second version works reliably, I'd like to switch to that one,
 // but it's purely aesthetic ...
-#if 0
+#ifdef DUCC0_CPP17_MODE
 template<typename F, size_t... I> DUCC0_ALWAYS_INLINE void static_for_impl(F &f, index_sequence<I...>)
   { (f(integral_constant<size_t,I>()), ...); }
 template<size_t N, typename F> DUCC0_ALWAYS_INLINE void static_for(F &&f)
