@@ -36,10 +36,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
-#ifndef DUCC0_CPP17_MODE
-#include <bit>
-#endif
 
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/useful_macros.h"
 
 namespace DUCC0_NAMESPACE {

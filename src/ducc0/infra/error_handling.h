@@ -54,6 +54,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <sstream>
 #include <stdexcept>
+#include "ducc0/infra/cpp17_compat.h"
 #ifndef DUCC0_CPP17_MODE
 #include <source_location>
 #endif

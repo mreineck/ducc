@@ -54,6 +54,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #ifndef DUCC0_TYPE_CONCEPTS_H
 #define DUCC0_TYPE_CONCEPTS_H
 
+#include "ducc0/infra/cpp17_compat.h"
 #include <complex>
 
 #ifdef DUCC0_CPP17_MODE

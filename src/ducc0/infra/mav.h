@@ -57,9 +57,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <algorithm>
 #include <array>
-#ifndef DUCC0_CPP17_MODE
-#include <span>
-#endif
 #include <vector>
 #include <memory>
 #include <numeric>
@@ -68,6 +65,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <iterator>
 #include <limits>
 #include <tuple>
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/useful_macros.h"
 #include "ducc0/infra/type_concepts.h"
 #include "ducc0/infra/error_handling.h"
@@ -80,48 +78,6 @@ namespace DUCC0_NAMESPACE {
 namespace detail_mav {
 
 using namespace std;
-
-#ifdef DUCC0_CPP17_MODE
-inline constexpr size_t dynamic_extent = numeric_limits<size_t>::max();
-template<class T, size_t Extent=dynamic_extent> class span
-  {
-  public:
-    using element_type = T;
-    using value_type = std::remove_cv_t<T>;
-    using size_type = size_t;
-    using pointer = T*;
-    using iterator = T*;
-    using reference = T&;
-  private:
-    pointer data_;
-    size_t size_;
-  public:
-    template<typename R> constexpr span(R&& r)
-      : data_(r.data()), size_(r.size()) {}
-    template<typename U, size_t N> constexpr span(array<U,N> &arr)noexcept
-      : data_(arr.data()), size_(arr.size()) {}
-    template<typename U, size_t N> constexpr span(const array<U,N> &arr)noexcept
-      : data_(arr.data()), size_(arr.size()) {}
-    constexpr iterator begin() const noexcept { return data_; }
-    constexpr iterator end() const noexcept
-      {
-      if constexpr(Extent==dynamic_extent)
-        return data_+size_;
-      else
-        return data_+Extent;
-      }
-    constexpr pointer data() const noexcept { return data_; }
-    constexpr reference operator[]( size_type idx) const
-      { return data()[idx]; }
-    constexpr size_type size() const noexcept
-      {
-      if constexpr(Extent==dynamic_extent)
-        return size_;
-      else
-        return Extent;
-      }
-  };
-#endif
 
 struct uninitialized_dummy {};
 inline constexpr uninitialized_dummy UNINITIALIZED;

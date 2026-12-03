@@ -60,12 +60,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #define DUCC0_NAMESPACE ducc0
 #endif
 
-#ifdef DUCC0_CPP17_MODE
-#define DUCC0_CONSTEVAL constexpr
-#else
-#define DUCC0_CONSTEVAL consteval
-#endif
-
 #if defined(__GNUC__)
 #define DUCC0_NOINLINE [[gnu::noinline]]
 #define DUCC0_ALWAYS_INLINE [[gnu::always_inline]] inline

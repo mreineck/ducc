@@ -16,7 +16,6 @@ endif()
 set (CPP17 ON)
 
 if (CPP17)
-    set (DEFS ${DEFS} DUCC0_CPP17_MODE)
     set(CMAKE_CXX_STANDARD 17)
 else()
     set(CMAKE_CXX_STANDARD 20)
@@ -174,9 +173,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
     set (DUCC0_STRIP_FLAGS -s)
 endif()
 
-# We need to add a special flag to make MSVC recognize __VA_OPT__ ... sigh
+# Extra shenanigans for MSVC
 if(MSVC)
     SET (COMP_OPTS ${COMP_OPTS} "/Zc:preprocessor")
+    SET (COMP_OPTS ${COMP_OPTS} "/Zc:__cplusplus")
 endif()
 
 SET (COMP_OPTS ${COMP_OPTS} ${DUCC0_WARN_FLAGS})

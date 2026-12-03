@@ -33,6 +33,7 @@
 #include <cmath>
 #include <limits>
 #include <iostream>
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/mav.h"
 #include "ducc0/infra/aligned_array.h"
 #include "ducc0/infra/type_concepts.h"

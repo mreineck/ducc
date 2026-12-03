@@ -59,6 +59,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Do not delete this #include or move it farther below!
 #include <cstdint>
 #include "ducc0/infra/type_concepts.h"
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/useful_macros.h"
 #include <cstddef>
 

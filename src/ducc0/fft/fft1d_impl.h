@@ -62,9 +62,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <memory>
 #include <array>
-#ifndef DUCC0_CPP17_MODE
-#include <bit>
-#endif
 #include <cstddef>
 #include <algorithm>
 #include <functional>
@@ -72,6 +69,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <utility>
 #include <vector>
 #include <typeindex>
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/useful_macros.h"
 #include "ducc0/math/cmplx.h"
 #include "ducc0/infra/error_handling.h"
@@ -88,18 +86,6 @@ namespace detail_fft {
 using namespace std;
 
 namespace {
-
-#ifdef DUCC0_CPP17_MODE
-// replacements for std::type_identity and std::countr_zero (C++20)
-template<typename T> struct type_identity { using type = T; };
-template<typename T> using type_identity_t = typename type_identity<T>::type;
-template<typename I> constexpr int countr_zero(I arg)
-  {
-  int res=0;
-  for (; (arg!=0) && ((arg&1)==0); arg>>=1) ++res;
-  return (arg==0) ? int(sizeof(I)*8) : res;
-  }
-#endif
 
 // Check for gcc versions affected by
 // https://gcc.gnu.org/bugzilla/show_bug.cgi?id=124138
