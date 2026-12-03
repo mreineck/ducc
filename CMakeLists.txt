@@ -38,7 +38,7 @@ set(CXX_SOURCES
     src/ducc0/math/wigner3j.cc src/ducc0/math/space_filling.cc
     src/ducc0/wgridder/wgridder_inst1.cc
     src/ducc0/wgridder/wgridder_inst2.cc src/ducc0/wgridder/wgridder_inst3.cc
-    src/ducc0/infra/string_utils.cc
+    src/ducc0/infra/string_utils.cc src/ducc0/infra/system.cc
     src/ducc0/infra/threading.cc src/ducc0/infra/mav.cc src/ducc0/sht/sht.cc)
 set(PYMOD_SOURCES
     python/nufft_pymod.cc python/fft_pymod.cc python/sht_pymod.cc
@@ -139,7 +139,6 @@ else ()
         set(DUCC0_ARCH_FLAGS "" CACHE STRING "Compiler flags for specifying target architecture.")
     endif ()
     message(STATUS "CPU supports: ${RUN_OUTPUT}")
-    message(STATUS "Using MSVC flags: ${DUCC0_ARCH_FLAGS}")
 endif ()
 
 include_directories(${CMAKE_SOURCE_DIR}/src)
@@ -157,6 +156,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
     set (DUCC0_DEBUG_FLAGS -g)
     set (DUCC0_STRIP_FLAGS -s)
 endif()
+
+# We need to add a special flag to make MSVC recognize __VA_OPT__ ... sigh
+if(MSVC)
+    SET (COMP_OPTS ${COMP_OPTS} "/Zc:preprocessor")
+endif()
+
 SET (COMP_OPTS ${COMP_OPTS} ${DUCC0_WARN_FLAGS})
 
 if (OPTFLAGS MATCHES "^native")

@@ -63,6 +63,8 @@ sdist.include = [
     "src/ducc0/infra/simd.h",
     "src/ducc0/infra/string_utils.cc",
     "src/ducc0/infra/string_utils.h",
+    "src/ducc0/infra/system.cc",
+    "src/ducc0/infra/system.h",
     "src/ducc0/infra/threading.cc",
     "src/ducc0/infra/threading.h",
     "src/ducc0/infra/timers.h",

@@ -30,6 +30,7 @@ using shape_t = vector<size_t>;
 #include "ducc0/fft/fftnd_impl.h"
 #include "ducc0/infra/mav.cc"
 #include "ducc0/infra/threading.cc"
+#include "ducc0/infra/system.cc"
 
 static constexpr size_t F32 = ducc0::Typecode<float>::value;
 static constexpr size_t F64 = ducc0::Typecode<double>::value;

@@ -33,6 +33,7 @@ CONVENTIONS USED FOR THIS WRAPPER:
 */
 
 #include "ducc0/infra/threading.cc"
+#include "ducc0/infra/system.cc"
 #include "ducc0/infra/mav.cc"
 #include "ducc0/math/gl_integrator.cc"
 #include "ducc0/math/gridding_kernel.cc"
