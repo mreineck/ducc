@@ -296,16 +296,13 @@ inline void transpose_info(span<const size_t> shp, span<const ptrdiff_t> str,
   }
 
 /// Number of dimensions that remain after applying \a slices
+// To be replaced with ranges::count_if at some point
 inline size_t subdata_ndim(span<const slice> slices)
-#ifdef DUCC0_CPP17_MODE
   {
   size_t res=0;
   for (const auto &s: slices) if (s.beg!=s.end) ++res;
   return res;
   }
-#else
-  { return size_t(ranges::count_if(slices, [](const slice &x){ return x.beg!=x.end; })); }
-#endif
 
 // Returns the offset; writes the output shape/stride (sized by the caller)
 inline ptrdiff_t subdata_info(span<const size_t> shp, span<const ptrdiff_t> str,
