@@ -137,8 +137,7 @@ template <typename Tfs> class cfftp1: public cfftpass<Tfs>
 #else
 #define DUCC0_GCC142_ICE 0
 #endif
-// if the second version works reliably, I'd like to switch to that one,
-// but it's purely aesthetic ...
+
 #ifdef DUCC0_CPP17_MODE
 template<typename F, size_t... I> DUCC0_ALWAYS_INLINE void static_for_impl(F &f, index_sequence<I...>)
   { (f(integral_constant<size_t,I>()), ...); }
@@ -369,8 +368,9 @@ template<bool fwd, typename Tfs, typename C, size_t M>
     });
   }
 
+//FIXME: we should move this to simd.h at some point
+#ifdef DUCC0_CPP17_MODE
 #if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
-// helper for shuf(): C++17 has no templated lambdas
 template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
   (const Tfv &a, const Tfv &b, index_sequence<P...>)
   {
@@ -379,6 +379,7 @@ template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
     __builtin_bit_cast(G, b), F(P)...));
   }
 #endif
+#endif
 /* Lane shuffles on SIMD types: lane P of the result is lane F(P) of the
    concatenation of a and b. The index patterns are constexpr functions, not
    lambdas, because clang does not accept constants of an enclosing lambda
@@ -386,11 +387,14 @@ template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
 template<auto F, typename Tfv> DUCC0_ALWAYS_INLINE Tfv shuf(const Tfv &a, const Tfv &b)
   {
 #if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
+#ifdef DUCC0_CPP17_MODE
   return shuf_impl<F>(a, b, make_index_sequence<Tfv::size()>());
-//  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
-//  return [&]<size_t... P>(index_sequence<P...>)
-//    { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
-//    (make_index_sequence<Tfv::size()>());
+#else
+  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
+  return [&]<size_t... P>(index_sequence<P...>)
+    { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
+    (make_index_sequence<Tfv::size()>());
+#endif
 #else
   constexpr size_t n = Tfv::size();
   Tfv res;
