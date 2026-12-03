@@ -19,8 +19,8 @@ jobs:
       - name: Check out SciPy
         uses: actions/checkout@v7
         with:
-          repository: scipy/scipy
-          ref: main
+          repository: mreineck/scipy
+          ref: update_duccfft
           path: scipy
           submodules: recursive
           persist-credentials: false
