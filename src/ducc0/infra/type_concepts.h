@@ -60,7 +60,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #ifdef DUCC0_CPP17_MODE
 #define DUCC0_FPSCALAR typename
 #define DUCC0_INTEGRAL typename
+#define DUCC0_CONCEPT(arg) typename
 #define DUCC0_REQUIRES(arg)
+#define DUCC0_EXPLICIT(arg)
 #else
 
 #include <concepts>
@@ -89,7 +91,9 @@ using detail_type_concepts::fp_or_complex;
 
 #define DUCC0_FPSCALAR fp_scalar
 #define DUCC0_INTEGRAL integral
+#define DUCC0_CONCEPT(arg) arg
 #define DUCC0_REQUIRES(arg) requires(arg)
+#define DUCC0_EXPLICIT(arg) explicit(arg)
 
 }
 

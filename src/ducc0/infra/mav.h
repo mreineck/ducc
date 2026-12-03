@@ -210,51 +210,26 @@ template<size_t Extent> inline void shape2stride(span<const size_t, Extent> shp,
       stride*=ptrdiff_t(shp[i-1]);
       }
   }
-#ifdef DUCC0_CPP17_MODE
-template<size_t N, size_t ...Is> inline void shape2stride_impl(const array<size_t, N> &shp,
+
+template<size_t N, size_t ...Is> DUCC0_ALWAYS_INLINE void shape2stride_impl(const array<size_t, N> &shp,
   array<ptrdiff_t, N> &str, index_sequence<Is...>)
   {
   [[maybe_unused]] ptrdiff_t stride=1;
   ((str[N-1-Is]=stride, stride*=ptrdiff_t(shp[N-1-Is])), ...);
   }
-#endif
 template<size_t N> inline void shape2stride(const array<size_t, N> &shp,
   array<ptrdiff_t, N> &str)
-  {
-#ifdef DUCC0_CPP17_MODE
-  shape2stride_impl(shp, str, make_index_sequence<N>{});
-#else
-  [&]<size_t... Is>(index_sequence<Is...>)
-    {
-    [[maybe_unused]] ptrdiff_t stride=1;
-    ((str[N-1-Is]=stride, stride*=ptrdiff_t(shp[N-1-Is])), ...);
-    }(make_index_sequence<N>{});
-#endif
-  }
+  { shape2stride_impl(shp, str, make_index_sequence<N>{}); }
 
 // Number of entries of an array with shape \a shp
 inline size_t shape_size(span<const size_t> shp)
-// It would be nice to use fold_left here, but this would be the only
-// line in the code that requires C++23 at the moment.
-#if 1
   { return reduce(shp.begin(), shp.end(), size_t(1), multiplies<>()); }
-#else
-  { return ranges::fold_left(shp, size_t(1), multiplies<>()); }
-#endif
-#ifdef DUCC0_CPP17_MODE
-template<size_t N, size_t ...Is> inline size_t shape_size_impl(
+
+template<size_t N, size_t ...Is> DUCC0_ALWAYS_INLINE size_t shape_size_impl(
   const array<size_t, N> &shp, index_sequence<Is...>)
   { return (size_t(1) * ... * shp[Is]); }
-#endif
 template<size_t N> inline size_t shape_size(const array<size_t, N> &shp)
-  {
-#ifdef DUCC0_CPP17_MODE
-  return shape_size_impl(shp, make_index_sequence<N>{});
-#else
-  return [&]<size_t... Is>(index_sequence<Is...>)
-    { return (size_t(1) * ... * shp[Is]); }(make_index_sequence<N>{});
-#endif
-  }
+  { return shape_size_impl(shp, make_index_sequence<N>{}); }
 
 template<size_t Extent> inline bool is_contiguous(span<const size_t, Extent> shp, span<const ptrdiff_t, Extent> str)
   {
@@ -393,11 +368,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
   {
   public:
     static constexpr bool dyn = (R==dynamic_rank);
-#ifdef DUCC0_CPP17_MODE
     template<typename Arg> static constexpr size_t newR (Arg val) { return dyn ? R : val; }
-#else
-    static constexpr size_t newR (auto val) { return dyn ? R : val; }
-#endif
     using shape_t  = conditional_t<dyn, vector<size_t>,    Tcontainer<size_t, R>   >;
     using stride_t = conditional_t<dyn, vector<ptrdiff_t>, Tcontainer<ptrdiff_t, R>>;
 
@@ -434,21 +405,12 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
     /// rank, explicitly (with a runtime check) towards fixed rank.
     template<template<typename, size_t> typename Tc2, size_t R2>
       DUCC0_REQUIRES (dyn || (R2==dynamic_rank))
-#ifdef DUCC0_CPP17_MODE
-    mav_info_proto(const mav_info_proto<Tc2, R2> &other)
-#else
-    explicit(!dyn) mav_info_proto(const mav_info_proto<Tc2, R2> &other)
-#endif
+    DUCC0_EXPLICIT(!dyn) mav_info_proto(const mav_info_proto<Tc2, R2> &other)
       : shp(zeros<shape_t>(other.ndim())), str(zeros<stride_t>(other.ndim())),
         sz(other.size())
       {
-#ifdef DUCC0_CPP17_MODE
       copy(other.shape().begin(), other.shape().end(), shp.begin());
       copy(other.stride().begin(), other.stride().end(), str.begin());
-#else
-      ranges::copy(other.shape(), shp.begin());
-      ranges::copy(other.stride(), str.begin());
-#endif
       }
     void assign(const mav_info_proto &other)
       {
@@ -495,11 +457,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       }
     ptrdiff_t idx(const shape_t &ns) const
       { return idxval(ns.begin(), ns.end()); }
-#ifdef DUCC0_CPP17_MODE
-    template<typename RAiter> ptrdiff_t idxval(RAiter beg, RAiter end) const
-#else
-    template<random_access_iterator RAiter> ptrdiff_t idxval(RAiter beg, RAiter end) const
-#endif
+    template<DUCC0_CONCEPT(random_access_iterator) RAiter> ptrdiff_t idxval(RAiter beg, RAiter end) const
       {
       MR_assert(ndim()==size_t(end-beg), "incorrect number of indices");
       ptrdiff_t res = 0;
@@ -581,13 +539,8 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       auto newshp = zeros<typename res_t::shape_t>(ndim()+1);
       auto newstr = zeros<typename res_t::stride_t>(ndim()+1);
       newshp[0] = 1;
-#ifdef DUCC0_CPP17_MODE
       copy(shp.begin(), shp.end(), newshp.begin()+1);
       copy(str.begin(), str.end(), newstr.begin()+1);
-#else
-      ranges::copy(shp, newshp.begin()+1);
-      ranges::copy(str, newstr.begin()+1);
-#endif
       return res_t(newshp, newstr);
       }
 
@@ -674,11 +627,7 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
     /// Converts between fixed and dynamic rank: implicitly towards dynamic
     /// rank, explicitly (with a runtime check) towards fixed rank.
     template<size_t R2> DUCC0_REQUIRES ((R2!=R) && (dyn || (R2==dynamic_rank)))
-#ifdef DUCC0_CPP17_MODE
-    cmav(const cmav<T, R2> &other)
-#else
-    explicit(!dyn) cmav(const cmav<T, R2> &other)
-#endif
+    DUCC0_EXPLICIT(!dyn) cmav(const cmav<T, R2> &other)
       : tinfo(other), tbuf(other) {}
 
     // no-op. Needed for template tricks.
@@ -695,11 +644,7 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       { return raw(idx(ns...)); }
     const T &operator()(const shape_t &ns) const
       { return raw(idx(ns)); }
-#ifdef DUCC0_CPP17_MODE
-    template<typename RAiter> const T& val(RAiter beg, RAiter end) const
-#else
-    template<random_access_iterator RAiter> const T& val(RAiter beg, RAiter end) const
-#endif
+    template<DUCC0_CONCEPT(random_access_iterator) RAiter> const T& val(RAiter beg, RAiter end) const
       { return raw(idxval(beg, end)); }
 
     template<DUCC0_INTEGRAL... Ns> void prefetch_r(Ns... ns) const
@@ -741,11 +686,7 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       {
       // one-element buffer, broadcast to the full shape via zero strides
       auto tshp = zeros<shape_t>(shape.size());
-#ifdef DUCC0_CPP17_MODE
       fill(tshp.begin(), tshp.end(), 1);
-#else
-      ranges::fill(tshp, 1);
-#endif
       cmav tmp(tshp);
       const_cast<T &>(tmp.raw(0)) = value;
       return cmav(tmp, shape, zeros<stride_t>(shape.size()));
@@ -817,11 +758,7 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
     /// Converts between fixed and dynamic rank: implicitly towards dynamic
     /// rank, explicitly (with a runtime check) towards fixed rank.
     template<size_t R2> DUCC0_REQUIRES ((R2!=R) && (dyn || (R2==dynamic_rank)))
-#ifdef DUCC0_CPP17_MODE
-    vmav(const vmav<T, R2> &other)
-#else
-    explicit(!dyn) vmav(const vmav<T, R2> &other)
-#endif
+    DUCC0_EXPLICIT(!dyn) vmav(const vmav<T, R2> &other)
       : parent(other) {}
 
     void assign(const vmav &other)
@@ -835,11 +772,7 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
       { return raw(idx(ns...)); }
     T &operator()(const shape_t &ns) const
       { return raw(idx(ns)); }
-#ifdef DUCC0_CPP17_MODE
-    template<typename RAiter> T &val(RAiter beg, RAiter end) const
-#else
-    template<random_access_iterator RAiter> T &val(RAiter beg, RAiter end) const
-#endif
+    template<DUCC0_CONCEPT(random_access_iterator) RAiter> T &val(RAiter beg, RAiter end) const
       { return raw(idxval(beg, end)); }
 
     using parent::prefetch_r;
@@ -881,11 +814,7 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
      *  allocated memory slightly if necessary.
      *  \a init is forwarded to the constructor (e.g., UNINITIALIZED or
      *  PAGE_IN). Without it, the array data is default-initialized. */
-#ifdef DUCC0_CPP17_MODE
-    template<typename... Tinit>
-#else
-    template<mav_init... Tinit> DUCC0_REQUIRES (sizeof...(Tinit)<=1)
-#endif
+    template<DUCC0_CONCEPT(mav_init)... Tinit>
     static vmav build_noncritical(const shape_t &shape, Tinit... init)
       {
       auto shape2 = noncritical_shape(shape, sizeof(T));
@@ -1190,22 +1119,12 @@ template<typename T, size_t ndim>
   mavref<T, ndim> make_mavref(const mav_info<ndim> &info_, T *d_)
   { return mavref<T, ndim>(info_, d_); }
 
-#ifdef DUCC0_CPP17_MODE
 template<typename Tptrs, typename Tinfos, size_t... Is>
   auto make_mavrefs(const Tptrs &ptrs, const Tinfos &infos, index_sequence<Is...>)
   { return make_tuple(make_mavref(get<Is>(infos), get<Is>(ptrs))...); }
 template<typename Tptrs, typename Tinfos>
   auto make_mavrefs(const Tptrs &ptrs, const Tinfos &infos)
   { return make_mavrefs(ptrs, infos, make_index_sequence<tuple_size_v<Tptrs>>()); }
-#else
-template<typename Tptrs, typename Tinfos>
-  auto make_mavrefs(const Tptrs &ptrs, const Tinfos &infos)
-  {
-  return [&]<size_t... Is>(index_sequence<Is...>)
-    { return make_tuple(make_mavref(get<Is>(infos), get<Is>(ptrs))...); }
-    (make_index_sequence<tuple_size_v<Tptrs>>{});
-  }
-#endif
 
 template<size_t ndim> auto make_infos(const fmav_info &info)
   {

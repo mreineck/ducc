@@ -138,18 +138,10 @@ template <typename Tfs> class cfftp1: public cfftpass<Tfs>
 #define DUCC0_GCC142_ICE 0
 #endif
 
-#ifdef DUCC0_CPP17_MODE
 template<typename F, size_t... I> DUCC0_ALWAYS_INLINE void static_for_impl(F &f, index_sequence<I...>)
   { (f(integral_constant<size_t,I>()), ...); }
 template<size_t N, typename F> DUCC0_ALWAYS_INLINE void static_for(F &&f)
   { static_for_impl(f, make_index_sequence<N>()); }
-#else
-template<size_t N, typename F> DUCC0_ALWAYS_INLINE void static_for(F &&f)
-  {
-  [&]<size_t... Is>(index_sequence<Is...>) DUCC0_LAMBDA_INLINE {(f(integral_constant<size_t,Is>()), ...);}
-    (make_index_sequence<N>());
-  }
-#endif
 // f(j) for j<n: unrolled with compile-time j if N>0 (then N==n), else a loop
 template<size_t N, typename F> DUCC0_ALWAYS_INLINE void xfor(size_t n, F &&f)
   { if constexpr (N>0) static_for<N>(f); else for (size_t j=0; j<n; ++j) f(j); }
@@ -369,7 +361,6 @@ template<bool fwd, typename Tfs, typename C, size_t M>
   }
 
 //FIXME: we should move this to simd.h at some point
-#ifdef DUCC0_CPP17_MODE
 #if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
 template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
   (const Tfv &a, const Tfv &b, index_sequence<P...>)
@@ -379,7 +370,6 @@ template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
     __builtin_bit_cast(G, b), F(P)...));
   }
 #endif
-#endif
 /* Lane shuffles on SIMD types: lane P of the result is lane F(P) of the
    concatenation of a and b. The index patterns are constexpr functions, not
    lambdas, because clang does not accept constants of an enclosing lambda
@@ -387,14 +377,7 @@ template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
 template<auto F, typename Tfv> DUCC0_ALWAYS_INLINE Tfv shuf(const Tfv &a, const Tfv &b)
   {
 #if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
-#ifdef DUCC0_CPP17_MODE
   return shuf_impl<F>(a, b, make_index_sequence<Tfv::size()>());
-#else
-  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
-  return [&]<size_t... P>(index_sequence<P...>)
-    { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
-    (make_index_sequence<Tfv::size()>());
-#endif
 #else
   constexpr size_t n = Tfv::size();
   Tfv res;
