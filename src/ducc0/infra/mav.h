@@ -715,21 +715,20 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slices);
       return {std::move(ninfo), data()+nofs, *this};
       }
-#if 0
     /// View of a sub-array, in the style of std::submdspan: an integer
     /// selects one index and drops the axis, a slice keeps the axis
     /// (slice() keeps all of it). For fixed rank, the result rank is
     /// computed at compile time; for dynamic rank, it stays dynamic.
-    template<typename... S> DUCC0_REQUIRES (((DUCC0_INTEGRAL<S> || same_as<S, slice>) && ...)
+    template<typename... S> DUCC0_REQUIRES (((integral<S> || same_as<S, slice>) && ...)
       && (dyn || (sizeof...(S)==R)))
     auto sub(S... s) const
       {
-      constexpr size_t nd2 = newR((size_t(!integral<S>) + ... + 0));
+      static_assert(dyn || (sizeof...(S)==R), "sub: bad argument set");
+      constexpr size_t nd2 = newR((size_t(is_same_v<S,slice>) + ... + 0));
       const array<slice, sizeof...(S)> slc{slice(s)...};
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slc);
       return cmav<T, nd2>(std::move(ninfo), data()+nofs, *this);
       }
-#endif
     /// The result has the rank of \a new_shape.
     template<typename Tshp> [[nodiscard]] cmav<T, rank_of<Tshp>> extend_and_broadcast
       (const Tshp &new_shape, const vector<size_t> &axpos) const
@@ -765,12 +764,6 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
 
 /// Read-only view of an array with a runtime number of dimensions
 template<typename T> using cfmav = cmav<T, dynamic_rank>;
-template<typename T> cfmav<T> subarray
-  (const cfmav<T> &arr, const vector<slice> &slices)
-  { return arr.subarray(slices); }
-template<size_t nd2, typename T, size_t ndim> cmav<T,nd2> subarray
-  (const cmav<T, ndim> &arr, const vector<slice> &slices)
-  { return arr.template subarray<nd2>(slices); }
 
 /// Writable view of an array, see cmav.
 template<typename T, size_t R> class vmav: public cmav<T, R>
@@ -861,18 +854,17 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slices);
       return {std::move(ninfo), data()+nofs, *this};
       }
-#if 0
     /// Writable counterpart of cmav::sub().
     template<typename... S> DUCC0_REQUIRES (((DUCC0_INTEGRAL<S> || same_as<S, slice>) && ...)
       && (dyn || (sizeof...(S)==R)))
     auto sub(S... s) const
       {
-      constexpr size_t nd2 = newR((size_t(!DUCC0_INTEGRAL<S>) + ... + 0));
+      static_assert(dyn || (sizeof...(S)==R), "sub: bad argument set");
+      constexpr size_t nd2 = newR((size_t(is_same_v<S,slice>) + ... + 0));
       const array<slice, sizeof...(S)> slc{slice(s)...};
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slc);
       return vmav<T, nd2>(std::move(ninfo), data()+nofs, *this);
       }
-#endif
 
     T *data() const
      { return tbuf::ptr.get(); }
@@ -917,13 +909,6 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
 
 /// Writable view of an array with a runtime number of dimensions
 template<typename T> using vfmav = vmav<T, dynamic_rank>;
-
-template<typename T> vfmav<T> subarray
-  (const vfmav<T> &arr, const vector<slice> &slices)
-  { return arr.subarray(slices); }
-template<size_t nd2, typename T, size_t ndim> vmav<T,nd2> subarray
-  (const vmav<T, ndim> &arr, const vector<slice> &slices)
-  { return arr.template subarray<nd2>(slices); }
 
 // various operations involving fmav objects of the same shape -- experimental
 
@@ -1306,7 +1291,6 @@ using detail_mav::cfmav;
 using detail_mav::vfmav;
 using detail_mav::cmav;
 using detail_mav::vmav;
-using detail_mav::subarray;
 using detail_mav::mav_apply;
 using detail_mav::mav_apply_reduce;
 using detail_mav::flexible_mav_apply;

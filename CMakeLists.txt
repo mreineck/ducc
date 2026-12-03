@@ -7,19 +7,13 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 if(DEFINED ENV{DUCC0_CPP17})
-    set (CPP17 ON)
-else()
-    set (CPP17 OFF)
-endif()
-
-# TEMPORARY for CI experiment!
-set (CPP17 ON)
-
-if (CPP17)
     set(CMAKE_CXX_STANDARD 17)
 else()
     set(CMAKE_CXX_STANDARD 20)
 endif()
+
+# TEMPORARY for CI experiment!
+set(CMAKE_CXX_STANDARD 17)
 
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

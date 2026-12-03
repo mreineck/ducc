@@ -95,9 +95,9 @@ template<class T, size_t Extent=dynamic_extent> class span
   public:
     template<typename R> constexpr span(R&& r)
       : data_(r.data()), size_(r.size()) {}
-    template<typename U, size_t N> constexpr span(array<U,N> &arr)noexcept
+    template<typename U, size_t N> constexpr span(array<U,N> &arr) noexcept
       : data_(arr.data()), size_(arr.size()) {}
-    template<typename U, size_t N> constexpr span(const array<U,N> &arr)noexcept
+    template<typename U, size_t N> constexpr span(const array<U,N> &arr) noexcept
       : data_(arr.data()), size_(arr.size()) {}
     constexpr iterator begin() const noexcept { return data_; }
     constexpr iterator end() const noexcept
