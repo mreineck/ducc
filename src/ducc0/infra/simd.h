@@ -63,6 +63,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/type_concepts.h"
 #include <cstddef>
+#include <utility>
 
 #ifndef DUCC0_CPP17_MODE
 namespace DUCC0_NAMESPACE {
@@ -929,6 +930,8 @@ namespace DUCC0_NAMESPACE {
 
 namespace detail_simd {
 
+using namespace std;
+
 #if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
 template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
   (const Tfv &a, const Tfv &b, index_sequence<P...>)
@@ -938,8 +941,6 @@ template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
     __builtin_bit_cast(G, b), F(P)...));
   }
 #endif
-
-}
 
 /* Lane shuffles on SIMD types: lane P of the result is lane F(P) of the
    concatenation of a and b. The index patterns are constexpr functions, not
@@ -956,14 +957,14 @@ template<auto F, typename Tfv> DUCC0_ALWAYS_INLINE Tfv shuf(const Tfv &a, const 
   return res;
 #endif
   }
-DUCC0_CONSTEVAL size_t sh_even(size_t i) { return 2*i; }
-DUCC0_CONSTEVAL size_t sh_odd(size_t i) { return 2*i+1; }
-template<size_t n> DUCC0_CONSTEVAL size_t sh_zip_lo(size_t i) { return (i&1) ? n+i/2 : i/2; }
-template<size_t n> DUCC0_CONSTEVAL size_t sh_zip_hi(size_t i) { return (i&1) ? n+n/2+i/2 : n/2+i/2; }
-template<size_t n> DUCC0_CONSTEVAL size_t sh_rev(size_t i) { return n-1-i; }
-template<size_t b, size_t n> DUCC0_CONSTEVAL size_t sh_tr_lo(size_t p) { return (p&b) ? p-b+n : p; }
-template<size_t b, size_t n> DUCC0_CONSTEVAL size_t sh_tr_hi(size_t p) { return (p&b) ? p+n : p+b; }
-template<size_t J, size_t M, size_t R, size_t n> DUCC0_CONSTEVAL size_t sh_gather(size_t t)
+constexpr size_t sh_even(size_t i) { return 2*i; }
+constexpr size_t sh_odd(size_t i) { return 2*i+1; }
+template<size_t n> constexpr size_t sh_zip_lo(size_t i) { return (i&1) ? n+i/2 : i/2; }
+template<size_t n> constexpr size_t sh_zip_hi(size_t i) { return (i&1) ? n+n/2+i/2 : n/2+i/2; }
+template<size_t n> constexpr size_t sh_rev(size_t i) { return n-1-i; }
+template<size_t b, size_t n> constexpr size_t sh_tr_lo(size_t p) { return (p&b) ? p-b+n : p; }
+template<size_t b, size_t n> constexpr size_t sh_tr_hi(size_t p) { return (p&b) ? p+n : p+b; }
+template<size_t J, size_t M, size_t R, size_t n> constexpr size_t sh_gather(size_t t)
   { return ((J+R*t)/n==M) ? n+(J+R*t)%n : t; }
 
 /* the R x vl block of reals at p, transposed: x[j] lane t = p[j+R*t]; for
@@ -1030,6 +1031,18 @@ template<size_t vlen, typename Tfv> DUCC0_ALWAYS_INLINE void transpose(array<Tfv
       });
     });
   }
+
+}
+
+using detail_simd::shuf;
+using detail_simd::sh_even;
+using detail_simd::sh_odd;
+using detail_simd::sh_zip_lo;
+using detail_simd::sh_zip_hi;
+using detail_simd::sh_rev;
+using detail_simd::vgather;
+using detail_simd::vscatter;
+using detail_simd::transpose;
 
 }
 
