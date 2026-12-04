@@ -24,6 +24,7 @@
  */
 
 #include <tuple>
+#include <mutex>
 #include "ducc0/infra/threading.h"
 #include "ducc0/math/gl_integrator.h"
 
@@ -229,7 +230,11 @@ GL_Integrator::GL_Integrator(size_t n, size_t /*nthreads*/)
   if (n<=100)
     {
     static array<vector<double>,100> xcache, wcache, thcache;
-    static Mutex mut;
+    // CAUTION: we have to use "real" mutexes/lock_guards here to safeguard
+    // against concurrent calls from the outside world.
+    // Ducc's own LockGuard/Mutex classes may be no-ops if the code
+    // is compiled with DUCC0_NO_LOWLEVEL_THREADING.
+    static std::mutex mut;
   
     bool not_yet_computed = true;
     {
@@ -241,7 +246,7 @@ GL_Integrator::GL_Integrator(size_t n, size_t /*nthreads*/)
       {
       get_arrays_unconditionally(n, x, w, th);
       {
-      LockGuard lock(mut);
+      std::lock_guard<std::mutex> lock(mut);
       if (xcache[n-1].empty())
         { xcache[n-1]=x; wcache[n-1]=w; thcache[n-1]=th; }
       }
