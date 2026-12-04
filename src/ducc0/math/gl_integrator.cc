@@ -238,7 +238,7 @@ GL_Integrator::GL_Integrator(size_t n, size_t /*nthreads*/)
   
     bool not_yet_computed = true;
     {
-    LockGuard lock(mut);
+    std::lock_guard<std::mutex> lock(mut);
     not_yet_computed = xcache[n-1].empty();
     }
 
