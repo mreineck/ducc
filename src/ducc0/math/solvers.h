@@ -33,6 +33,7 @@
 #include <cmath>
 #include <limits>
 #include <iostream>
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/mav.h"
 #include "ducc0/infra/aligned_array.h"
 #include "ducc0/infra/type_concepts.h"
@@ -62,6 +63,27 @@ template<typename T> auto sym_ortho(T a, T b, T &c, T &s, T &r)
    Systems Optimization Laboratory
    Dept of MS&E, Stanford University. */
 /* NOTE: "x" must contain an initial guess (if in doubt, use a zero vector) */
+#ifdef DUCC0_CPP17_MODE
+template <typename Tx, typename Tb, size_t xdim, size_t bdim,
+  typename Top, typename Top_adj, typename Tnormx, typename Tnormb>
+  auto lsmr(Top op, Top_adj op_adj, Tnormx fnormx, Tnormb fnormb,
+            const cmav<Tb,bdim> &b, const vmav<Tx,xdim> &x,
+            double damp, double atol, double btol, double conlim,
+            size_t maxiter, bool verbose, size_t nthreads)
+  {
+  static_assert(is_same<Tx,float >::value || is_same<Tx,complex<float >>::value
+              ||is_same<Tx,double>::value || is_same<Tx,complex<double>>::value,
+                "bad type for x");
+  static_assert(is_same<Tb,float >::value || is_same<Tb,complex<float >>::value
+              ||is_same<Tb,double>::value || is_same<Tb,complex<double>>::value,
+                "bad type for b");
+  using Tfx = typename conditional<is_same<Tx,float>::value
+                                 ||is_same<Tx,complex<float>>::value, float, double>::type;
+  using Tfb = typename conditional<is_same<Tb,float>::value
+                                 ||is_same<Tb,complex<float>>::value, float, double>::type;
+  static_assert(is_same<Tfx,Tfb>::value, "mixed single/double precision detected");
+  using Tf = Tfx;
+#else
 template <fp_or_complex Tx, fp_or_complex Tb, size_t xdim, size_t bdim,
   typename Top, typename Top_adj, typename Tnormx, typename Tnormb>
   requires same_as<real_type_t<Tx>, real_type_t<Tb>>
@@ -73,6 +95,7 @@ template <fp_or_complex Tx, fp_or_complex Tb, size_t xdim, size_t bdim,
             size_t maxiter, bool verbose, size_t nthreads)
   {
   using Tf = real_type_t<Tx>;
+#endif
   vmav<Tb, bdim> u(b.shape(), UNINITIALIZED);
   mav_apply([](auto &v1, const auto &v2) { v1=v2; }, nthreads, u, b);
   auto normb = fnormb(b);

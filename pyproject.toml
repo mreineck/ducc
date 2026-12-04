@@ -56,6 +56,7 @@ sdist.include = [
     "cmake/CheckAVX.cpp",
     "src/ducc0/infra/aligned_array.h",
     "src/ducc0/infra/bucket_sort.h",
+    "src/ducc0/infra/cpp17_compat.h",
     "src/ducc0/infra/error_handling.h",
     "src/ducc0/infra/mav.h",
     "src/ducc0/infra/mav.cc",

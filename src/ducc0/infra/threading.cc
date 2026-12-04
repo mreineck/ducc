@@ -49,6 +49,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *  Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/threading.h"
 #include "ducc0/infra/error_handling.h"
 #include "ducc0/infra/misc_utils.h"
@@ -56,7 +57,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <atomic>
 #include <exception>
 #include <utility>
-#include <latch>
 
 #ifdef DUCC0_STDCXX_LOWLEVEL_THREADING
 #include <algorithm>
@@ -80,7 +80,7 @@ namespace DUCC0_NAMESPACE {
 
 namespace detail_threading {
 
-using std::latch;
+using namespace std;
 
 #ifdef DUCC0_STDCXX_LOWLEVEL_THREADING
 
