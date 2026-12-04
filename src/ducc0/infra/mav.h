@@ -1200,7 +1200,7 @@ using detail_mav::PAGE_IN;
 using detail_mav::page_in_memory;
 using detail_mav::fmav_info;
 using detail_mav::mav_info;
-//using detail_mav::dynamic_rank;
+using detail_mav::dynamic_rank;
 using detail_mav::slice;
 using detail_mav::MAXIDX;
 using detail_mav::cfmav;
