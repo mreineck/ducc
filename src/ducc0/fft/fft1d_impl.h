@@ -151,6 +151,27 @@ template<size_t N, typename F> DUCC0_ALWAYS_INLINE void static_for(F &&f)
     (make_index_sequence<N>());
   }
 #endif
+/* For a loop over n items: calls f(V(), m) with the SIMD type V of the widest
+   width v (>=2) that is <= n, and returns m. f runs vectors over the items
+   below m, the last one overlapping if m%v!=0 (an out-of-place loop computes
+   those twice). m is n, unless at most tail items would remain after the last
+   full vector: these the caller does as scalars, as all n if there is no such
+   width (m=0). */
+template<typename Tfs, size_t tail, typename F> DUCC0_ALWAYS_INLINE size_t with_simd_upto(size_t n, F &&f)
+  {
+  size_t m=0;
+  static_for<4>([&](auto s) DUCC0_LAMBDA_INLINE
+    {
+    constexpr size_t v = fft1d_max_simdlen<Tfs> >> decltype(s)::value;
+    if constexpr ((v>=2) && simd_exists<Tfs,v>)
+      if ((m==0) && (v<=n))
+        {
+        m = ((tail>0) && (n%v<=tail)) ? n-n%v : n;
+        f(typename simd_select<Tfs,v>::type(), m);
+        }
+    });
+  return m;
+  }
 // f(j) for j<n: unrolled with compile-time j if N>0 (then N==n), else a loop
 template<size_t N, typename F> DUCC0_ALWAYS_INLINE void xfor(size_t n, F &&f)
   { if constexpr (N>0) static_for<N>(f); else for (size_t j=0; j<n; ++j) f(j); }
@@ -503,8 +524,10 @@ template <size_t R0, typename Tfs> class cfftpR: public cfftpass_impl<cfftpR<R0,
     /* twiddles w^(l1*i*(j+1)), i<ido, j<R-1, in blocks of vl values of i:
        real parts at w[wi(i,j)], imaginary parts vl entries later. The 2(R-1)
        twiddles of one i then lie close together, and the vl consecutive ones
-       of one j load as a vector. */
+       of one j load as a vector. One more block at wtail() holds those of
+       the overlapping last vector of a row, i = ido-v .. ido-1. */
     aligned_array<Tfs> w;
+    size_t wtail() const { return ((ido+vl-1)/vl)*(rdx()-1)*2*vl; }
     aligned_array<Tcs> cs;  // only for R0==0: cs[m] = exp(2*pi*i*m/R)
     size_t wi(size_t i, size_t j) const { return ((i/vl)*(rdx()-1)+j)*2*vl + i%vl; }
     DUCC0_ALWAYS_INLINE size_t rdx() const { if constexpr (R0>0) return R0; else return ip; }
@@ -590,9 +613,9 @@ template <size_t R0, typename Tfs> class cfftpR: public cfftpass_impl<cfftpR<R0,
       else if constexpr (is_same_v<V,Tfs>) { p[idx]=x.r; p[N+idx]=x.i; }
       else { storeu(x.r, p+idx); storeu(x.i, p+N+idx); }
       }
-    // one butterfly (V=Tfs) or vl consecutive ones (V=SIMD) at index i of transform k
+    // one butterfly (V=Tfs) or vl consecutive ones (V=SIMD) at index i of transform k, twiddles at wp
     template<bool fwd, typename V, bool iin, bool iout> DUCC0_ALWAYS_INLINE void pstep(size_t i, size_t k,
-      const Tfs *in, Tfs *out) const
+      const Tfs *wp, const Tfs *in, Tfs *out) const
       {
       const size_t R=rdx(), N=R*l1*ido;
       array<Cmplx<V>,L> x;
@@ -600,64 +623,68 @@ template <size_t R0, typename Tfs> class cfftpR: public cfftpass_impl<cfftpR<R0,
       dftR<fwd>(x);
       st<V,iout>(x[0], out, N, i+ido*k);
       xfor<ct(R0-1)>(R-1, [&](auto j) DUCC0_LAMBDA_INLINE
-        { st<V,iout>(x[j+1].template special_mul<fwd>(ld<V,false>(w.data(), vl, wi(i,j))), out, N, i+ido*(k+l1*(j+1))); });
+        { st<V,iout>(x[j+1].template special_mul<fwd>(ld<V,false>(wp+2*vl*j, vl, 0)), out, N, i+ido*(k+l1*(j+1))); });
       }
     template<bool fwd, bool iin, bool iout> void exec_planar_(const Tfs *in, Tfs *out) const
       {
       const size_t R=rdx(), N=R*l1*ido;
-      // full SIMD width first, then narrower vectors for the rest, then scalars
+      // vectors of the widest width v that fits, see with_simd_upto (in!=out);
+      // a single remaining butterfly is cheaper as a scalar than an overlapping
+      // vector here (unlike in rfftpR)
       if constexpr (!iin)
         if (ido==1)  // inputs consecutive in j: transpose blocks of v transforms
           {
-          size_t k=0;
-          static_for<4>([&](auto s) DUCC0_LAMBDA_INLINE
+          size_t m = with_simd_upto<Tfs,1>(l1, [&](auto t, size_t m) DUCC0_LAMBDA_INLINE
             {
-            constexpr size_t v = vl>>decltype(s)::value;
-            if constexpr ((v>=2) && simd_exists<Tfs,v>)
+            using Tfv = decltype(t);
+            for (size_t k0=0; k0<m; k0+=Tfv::size())
               {
-              using Tfv = typename simd_select<Tfs,v>::type;
-              for (; k+v<=l1; k+=v)
-                {
-                array<Tfv,L> xr, xi;
-                vgather<R0>(in+R*k, xr, R);
-                vgather<R0>(in+N+R*k, xi, R);
-                array<Cmplx<Tfv>,L> x;
-                xfor<R0>(R, [&](auto j) DUCC0_LAMBDA_INLINE{ x[j]=Cmplx<Tfv>(xr[j], xi[j]); });
-                dftR<fwd>(x);
-                xfor<R0>(R, [&](auto j) DUCC0_LAMBDA_INLINE{ st<Tfv,iout>(x[j], out, N, k+l1*j); });
-                }
+              size_t k = min<size_t>(k0, m-Tfv::size());
+              array<Tfv,L> xr, xi;
+              vgather<R0>(in+R*k, xr, R);
+              vgather<R0>(in+N+R*k, xi, R);
+              array<Cmplx<Tfv>,L> x;
+              xfor<R0>(R, [&](auto j) DUCC0_LAMBDA_INLINE{ x[j]=Cmplx<Tfv>(xr[j], xi[j]); });
+              dftR<fwd>(x);
+              xfor<R0>(R, [&](auto j) DUCC0_LAMBDA_INLINE{ st<Tfv,iout>(x[j], out, N, k+l1*j); });
               }
             });
-          for (; k<l1; ++k) pstep<fwd,Tfs,iin,iout>(0, k, in, out);
+          for (size_t k=m; k<l1; ++k) pstep<fwd,Tfs,iin,iout>(0, k, w.data(), in, out);
           return;
           }
-      for (size_t k=0; k<l1; ++k)
+      size_t m = with_simd_upto<Tfs,1>(ido, [&](auto t, size_t m) DUCC0_LAMBDA_INLINE
         {
-        size_t i=0;
-        static_for<4>([&](auto s) DUCC0_LAMBDA_INLINE
-          {
-          constexpr size_t v = vl>>decltype(s)::value;
-          if constexpr ((v>=2) && simd_exists<Tfs,v>)
-            for (; i+v<=ido; i+=v) pstep<fwd,typename simd_select<Tfs,v>::type,iin,iout>(i, k, in, out);
-          });
-        for (; i<ido; ++i) pstep<fwd,Tfs,iin,iout>(i, k, in, out);
-        }
+        constexpr size_t v = decltype(t)::size();
+        for (size_t k=0; k<l1; ++k)
+          for (size_t i=0; i<m; i+=v)
+            {
+            bool last = i+v>m;  // then m==ido
+            pstep<fwd,decltype(t),iin,iout>(last ? m-v : i, k, w.data()+(last ? wtail() : wi(i,0)), in, out);
+            }
+        });
+      if (m<ido)
+        for (size_t k=0; k<l1; ++k)
+          for (size_t i=m; i<ido; ++i) pstep<fwd,Tfs,iin,iout>(i, k, w.data()+wi(i,0), in, out);
       }
 
   public:
     cfftpR(size_t l1_, size_t ido_, const Troots<Tfs> &roots, size_t ip_=R0)
-      : l1(l1_), ido(ido_), ip(ip_), w(((ido+vl-1)/vl)*(ip-1)*2*vl), cs(R0 ? 0 : ip)
+      : l1(l1_), ido(ido_), ip(ip_), w(((ido+vl-1)/vl+1)*(ip-1)*2*vl), cs(R0 ? 0 : ip)
       {
       const size_t R=rdx();
       MR_assert((R0>0) || ((R&1) && (R>=3) && (R<=L)), "bad runtime radix");
       size_t N=R*l1*ido;
       size_t rfct = roots->size()/N;
       MR_assert(roots->size()==N*rfct, "mismatch");
+      size_t v=0;  // width of the last vector (see exec_planar_)
+      with_simd_upto<Tfs,1>(ido, [&](auto t, size_t) { v=decltype(t)::size(); });
+      Tfs *wt = w.data()+wtail();
       for (size_t i=0; i<ido; ++i)
         for (size_t j=0; j<R-1; ++j)
           {
-          auto v = (*roots)[rfct*(j+1)*l1*i];
-          w[wi(i,j)] = v.r; w[wi(i,j)+vl] = v.i;
+          auto x = (*roots)[rfct*(j+1)*l1*i];
+          w[wi(i,j)] = x.r; w[wi(i,j)+vl] = x.i;
+          if (i+v>=ido) { wt[2*vl*j+i+v-ido] = x.r; wt[2*vl*j+i+v-ido+vl] = x.i; }
           }
       for (size_t m=0; m<cs.size(); ++m) cs[m] = (*roots)[rfct*l1*ido*m];
       }
@@ -1595,8 +1622,10 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
     static constexpr size_t ct(size_t n) { return R0 ? n : 0; }
     size_t l1, ido, ip;  // ip: the runtime radix (R0==0)
     /* twiddles w^(l1*j*i/2), i=2,4,..<ido, j=1..R-1, in blocks of vl values of
-       i (as in cfftpR): real parts at wa[wi(i/2-1,j-1)], imaginary parts vl later */
+       i (as in cfftpR): real parts at wa[wi(i/2-1,j-1)], imaginary parts vl later;
+       one more block at wtail() for the overlapping last vector of a row */
     aligned_array<Tfs> wa;
+    size_t wtail() const { return (((ido-1)/2+vl-1)/vl)*(rdx()-1)*2*vl; }
     aligned_array<Tcs> cs;  // only for R0==0: cs[m] = exp(2*pi*i*m/R)
     size_t wi(size_t q, size_t j) const { return ((q/vl)*(rdx()-1)+j)*2*vl + q%vl; }
     DUCC0_ALWAYS_INLINE size_t rdx() const { if constexpr (R0>0) return R0; else return ip; }
@@ -1621,25 +1650,26 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
         vstore(Cmplx<V>(shuf<sh_rev<V::size()>>(x.r,x.r), shuf<sh_rev<V::size()>>(x.i,x.i)), reinterpret_cast<Tcs *>(p));
       else vstore(x, reinterpret_cast<Tcs *>(p));
       }
-    template<typename V, typename Tfd> DUCC0_ALWAYS_INLINE auto tw(size_t q, size_t j) const
+    template<typename V, typename Tfd> DUCC0_ALWAYS_INLINE static auto tw(const Tfs *wp, size_t j)
       {
-      const Tfs *p = wa.data()+wi(q,j);
+      const Tfs *p = wp+2*vl*j;
       if constexpr (is_same_v<V,Tfd>) return Tcs(p[0], p[vl]);
       else return Cmplx<V>(loadu<V>(p), loadu<V>(p+vl));
       }
     /* the butterfly at i (V==Tfd), or the V::size() ones starting there (scalar
        data); complex values at (i-1,i), partners mirrored at (ido-i-1,ido-i);
-       c, o: block k of input, output */
-    template<bool fwd, typename V, typename Tfd> DUCC0_ALWAYS_INLINE void bfly(const Tfd *c, Tfd *o, size_t i) const
+       c, o: block k of input, output; wp: twiddles */
+    template<bool fwd, typename V, typename Tfd> DUCC0_ALWAYS_INLINE void bfly(const Tfd *c, Tfd *o, size_t i,
+      const Tfs *wp) const
       {
       constexpr size_t n = is_same_v<V,Tfd> ? 1 : sizeof(V)/sizeof(Tfs);
-      const size_t R=rdx(), so=ido*l1, q=i/2-1, im=ido-i-1-2*(n-1);  // im: lowest index of the mirrored values
+      const size_t R=rdx(), so=ido*l1, im=ido-i-1-2*(n-1);  // im: lowest index of the mirrored values
       array<Cmplx<V>,L> x;
       if constexpr (fwd)
         {
         x[0]=ld<V,false>(c+i-1);
         xfor<ct(R0-1)>(R-1, [&](auto j) DUCC0_LAMBDA_INLINE
-          { x[j+1]=ld<V,false>(c+i-1+so*(j+1)).template special_mul<true>(tw<V,Tfd>(q,j)); });
+          { x[j+1]=ld<V,false>(c+i-1+so*(j+1)).template special_mul<true>(tw<V,Tfd>(wp,j)); });
         dftR<true>(x);
         xfor<ct((R0+1)/2)>((R+1)/2, [&](auto m) DUCC0_LAMBDA_INLINE{ st<V,false>(x[m], o+i-1+ido*2*m); });
         xfor<ct(R0/2)>(R/2, [&](auto m) DUCC0_LAMBDA_INLINE
@@ -1653,7 +1683,7 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
         dftR<false>(x);
         st<V,false>(x[0], o+i-1);
         xfor<ct(R0-1)>(R-1, [&](auto j) DUCC0_LAMBDA_INLINE
-          { st<V,false>(x[j+1].template special_mul<false>(tw<V,Tfd>(q,j)), o+i-1+so*(j+1)); });
+          { st<V,false>(x[j+1].template special_mul<false>(tw<V,Tfd>(wp,j)), o+i-1+so*(j+1)); });
         }
       }
 
@@ -1709,24 +1739,24 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
       {
       const size_t R=rdx(), so=ido*l1;
       // i=0, real values: own loops, SIMD over consecutive k for ido==1
+      // (vectors of the widest width that fits, see with_simd_upto)
       size_t k0=0;
       if constexpr (is_same_v<Tfd,Tfs>)
         if (ido==1)  // scalar data, only the real butterflies at i=0
-          static_for<4>([&](auto s) DUCC0_LAMBDA_INLINE  // full SIMD width, then narrower vectors
+          k0 = with_simd_upto<Tfs,0>(l1, [&](auto t, size_t m) DUCC0_LAMBDA_INLINE
             {
-            constexpr size_t v = vl>>decltype(s)::value;
-            if constexpr ((v>=2) && simd_exists<Tfs,v>)
-              for (; k0+v<=l1; k0+=v)
-                {
-                using V = typename simd_select<Tfs,v>::type;
-                array<V,L> y;
-                if constexpr (fwd)
-                  xfor<R0>(R, [&](auto j) DUCC0_LAMBDA_INLINE{ y[j]=loadu<V>(cc+k0+l1*j); });
-                else vgather<R0>(cc+R*k0, y, R);
-                redge<fwd>(y);
-                if constexpr (fwd) vscatter<R0>(y, ch+R*k0, R);
-                else xfor<R0>(R, [&](auto j) DUCC0_LAMBDA_INLINE{ storeu(y[j], ch+k0+l1*j); });
-                }
+            using V = decltype(t);
+            for (size_t k1=0; k1<m; k1+=V::size())
+              {
+              size_t k = min<size_t>(k1, m-V::size());
+              array<V,L> y;
+              if constexpr (fwd)
+                xfor<R0>(R, [&](auto j) DUCC0_LAMBDA_INLINE{ y[j]=loadu<V>(cc+k+l1*j); });
+              else vgather<R0>(cc+R*k, y, R);
+              redge<fwd>(y);
+              if constexpr (fwd) vscatter<R0>(y, ch+R*k, R);
+              else xfor<R0>(R, [&](auto j) DUCC0_LAMBDA_INLINE{ storeu(y[j], ch+k+l1*j); });
+              }
             });
       // offset of halfcomplex value p of a transform: 0, ido-1, ido, 3*ido-1, 3*ido, ...
       auto hc = [this](size_t p) DUCC0_LAMBDA_INLINE { return (p&1) ? ido*(p+1)-1 : ido*p; };
@@ -1745,15 +1775,20 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
         // forward: cc[a+ido*(k+l1*j)] -> ch[a+ido*(j+R*k)], backward the other way
         const Tfd * DUCC0_RESTRICT c = cc+ido*k*(fwd ? 1 : R);
         Tfd * DUCC0_RESTRICT o = ch+ido*k*(fwd ? R : 1);
-        size_t i=2;
+        const size_t nq=(ido-1)/2;  // butterflies at i=2,4,..
+        size_t q0=0;
         if constexpr (is_same_v<Tfd,Tfs>)
-          static_for<4>([&](auto s) DUCC0_LAMBDA_INLINE  // full SIMD width, then narrower vectors
+          q0 = with_simd_upto<Tfs,0>(nq, [&](auto t, size_t m) DUCC0_LAMBDA_INLINE
             {
-            constexpr size_t v = vl>>decltype(s)::value;
-            if constexpr ((v>=2) && simd_exists<Tfs,v>)
-              for (; i+2*v-2<ido; i+=2*v) bfly<fwd,typename simd_select<Tfs,v>::type,Tfd>(c, o, i);
+            constexpr size_t v = decltype(t)::size();
+            for (size_t q=0; q<m; q+=v)
+              {
+              bool last = q+v>m;  // then m==nq
+              size_t q1 = last ? m-v : q;
+              bfly<fwd,decltype(t),Tfd>(c, o, 2*q1+2, wa.data()+(last ? wtail() : wi(q1,0)));
+              }
             });
-        for (; i<ido; i+=2) bfly<fwd,Tfd,Tfd>(c, o, i);
+        for (size_t q=q0; q<nq; ++q) bfly<fwd,Tfd,Tfd>(c, o, 2*q+2, wa.data()+wi(q,0));
         // even R, even ido: real values at i=ido-1, with half-step twiddles
         if constexpr (even)
           if ((ido&1)==0)
@@ -1783,7 +1818,7 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
 
   public:
     rfftpR(size_t l1_, size_t ido_, const Troots<Tfs> &roots, size_t ip_=R0)
-      : l1(l1_), ido(ido_), ip(ip_), wa((((ido-1)/2+vl-1)/vl)*(ip-1)*2*vl), cs(R0 ? 0 : ip)
+      : l1(l1_), ido(ido_), ip(ip_), wa((((ido-1)/2+vl-1)/vl+1)*(ip-1)*2*vl), cs(R0 ? 0 : ip)
       {
       const size_t R=rdx();
       MR_assert((R0>0) || ((R&1) && (R>=3) && (R<=L)), "bad runtime radix");
@@ -1791,11 +1826,16 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
       size_t N=R*l1*ido;
       size_t rfct = roots->size()/N;
       MR_assert(roots->size()==N*rfct, "mismatch");
-      for (size_t q=0; q<(ido-1)/2; ++q)
+      const size_t nq=(ido-1)/2;
+      size_t v=0;  // width of the last vector (see exec_)
+      with_simd_upto<Tfs,0>(nq, [&](auto t, size_t) { v=decltype(t)::size(); });
+      Tfs *wt = wa.data()+wtail();
+      for (size_t q=0; q<nq; ++q)
         for (size_t j=0; j<R-1; ++j)
           {
           auto val = (*roots)[rfct*(j+1)*l1*(q+1)];
           wa[wi(q,j)] = val.r; wa[wi(q,j)+vl] = val.i;
+          if (q+v>=nq) { wt[2*vl*j+q+v-nq] = val.r; wt[2*vl*j+q+v-nq+vl] = val.i; }
           }
       for (size_t m=0; m<cs.size(); ++m) cs[m] = (*roots)[rfct*l1*ido*m];
       }
