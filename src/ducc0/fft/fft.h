@@ -254,6 +254,15 @@ template <typename Tfs> class rfftpass
     virtual bool needs_copy() const = 0;
     virtual void *exec(const type_index &ti, void *in, void *copy, void *buf,
       bool fwd, size_t nthreads=1) const = 0;
+    // whole transforms of scalar data in numpy layout (N/2+1 complex values),
+    // out of place or in place, scaled by fct; conj: of the conjugate result
+    // resp. input. false if the pass cannot do it.
+    virtual bool exec_r2c(const Tfs * /*in*/, Cmplx<Tfs> * /*out*/, Tfs /*fct*/,
+      bool /*conj*/, size_t /*nthreads*/) const
+      { return false; }
+    virtual bool exec_c2r(const Cmplx<Tfs> * /*in*/, Tfs * /*out*/, Tfs /*fct*/,
+      bool /*conj*/, size_t /*nthreads*/) const
+      { return false; }
 
     static vector<size_t> factorize(size_t N)
       {
@@ -442,6 +451,11 @@ template<typename Tfs> class pocketfft_r
       scratch_space<Tfd> buf(N*plan->needs_copy()+plan->bufsize());
       exec_copyback(in, buf.data(), fct, fwd, nthreads);
       }
+    // see rfftpass::exec_r2c/exec_c2r; forward==false conjugates (as in r2c/c2r)
+    bool exec_r2c(const Tfs *in, Cmplx<Tfs> *out, Tfs fct, bool forward, size_t nthreads=1) const
+      { return plan->exec_r2c(in, out, fct, !forward, nthreads); }
+    bool exec_c2r(const Cmplx<Tfs> *in, Tfs *out, Tfs fct, bool forward, size_t nthreads=1) const
+      { return plan->exec_c2r(in, out, fct, forward, nthreads); }
   };
 
 template<typename Tfs> class pocketfft_hartley

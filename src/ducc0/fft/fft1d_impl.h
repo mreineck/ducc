@@ -2125,7 +2125,91 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
         }
       }
 
+    // c2c of length N/2 from a to b (a==b allowed), with scratch space sbuf
+    void c2c(const Tcs *a, Tcs *b, Tcs *sbuf, bool fwd, size_t nthreads) const
+      {
+      const size_t M = N/2;
+      auto ch = sbuf+skew(b, sbuf);
+      if (pass->exec_oop(a, b, ch, fwd, nthreads)) return;
+      if (a!=b) copy_n(a, M, b);
+      static const auto tics = tidx<Tcs *>();
+      auto res = static_cast<Tcs *>(pass->exec(tics, b, ch, ch+M*pass->needs_copy(), fwd, nthreads));
+      if (res!=b) copy_n(res, M, b);
+      }
+    size_t numpy_bufsize() const { return N+pass->bufsize()+2*4096/sizeof(Tcs); }
+
   public:
+    /* r2c in numpy layout: the N real inputs are read as N/2 complex numbers,
+       transformed into out, and the pairs (i, N/2-i) are combined in place
+       there; out has N/2+1 values. conj: the complex conjugate result. */
+    virtual bool exec_r2c(const Tfs *in, Tcs *out, Tfs fct, bool conj, size_t nthreads) const
+      {
+      const size_t M = N/2;
+      scratch_space<Tcs> sbuf(numpy_bufsize());
+      c2c(reinterpret_cast<const Tcs *>(in), out, sbuf.data(), true, nthreads);
+      const Tfs f=Tfs(0.5)*fct, fs=conj ? -f : f;
+      auto r0 = out[0];
+      out[0] = Tcs((r0.r+r0.i)*fct, 0);
+      out[M] = Tcs((r0.r-r0.i)*fct, 0);
+      size_t i=1, xi=M-1;
+      if constexpr (havesimd)  // vl pairs (i, M-i) at a time; both loaded before either is stored
+        {
+        using V = typename simd_select<Tfs,vl>::type;
+        for (; i+2*vl<=xi+2; i+=vl, xi-=vl)
+          {
+          auto a=ldv<V>(out+i, false), b=ldv<V>(out+xi+1-vl, true), t=ldv<V>(tw.data()+i, false);
+          V er=a.r+b.r, ei=a.i-b.i, dr=a.i+b.i, di=b.r-a.r;
+          V xr=dr*t.r-di*t.i, xi_=dr*t.i+di*t.r;
+          stv(Cmplx<V>(f*(er+xr), fs*(ei+xi_)), out+i, false);
+          stv(Cmplx<V>(f*(er-xr), fs*(xi_-ei)), out+xi+1-vl, true);
+          }
+        }
+      for (; i<=xi; ++i, --xi)
+        {
+        auto a=out[i], b=out[xi];
+        Tfs er=a.r+b.r, ei=a.i-b.i, dr=a.i+b.i, di=b.r-a.r;
+        Tfs xr=dr*tw[i].r-di*tw[i].i, xi_=dr*tw[i].i+di*tw[i].r;
+        out[i] = Tcs(f*(er+xr), fs*(ei+xi_));
+        out[xi] = Tcs(f*(er-xr), fs*(xi_-ei));
+        }
+      return true;
+      }
+    /* c2r in numpy layout (N/2+1 complex inputs, of which the imaginary parts
+       of the first and last are ignored); conj: of the conjugate input. The
+       input is combined into a scratch buffer, then transformed into out. */
+    virtual bool exec_c2r(const Tcs *in, Tfs *out, Tfs fct, bool conj, size_t nthreads) const
+      {
+      const size_t M = N/2;
+      scratch_space<Tcs> sbuf(numpy_bufsize());
+      Tcs *c = sbuf.data(), *rest = c+M;
+      const Tfs s = conj ? Tfs(-1) : Tfs(1);
+      c[0] = Tcs(fct*(in[0].r+in[M].r), fct*(in[0].r-in[M].r));
+      size_t i=1, xi=M-1;
+      if constexpr (havesimd)
+        {
+        using V = typename simd_select<Tfs,vl>::type;
+        for (; i+2*vl<=xi+2; i+=vl, xi-=vl)
+          {
+          auto t1=ldv<V>(in+i, false), t2=ldv<V>(in+xi+1-vl, true), t=ldv<V>(tw.data()+i, false);
+          t1.i*=s; t2.i*=s;
+          V er=t1.r+t2.r, ei=t1.i-t2.i, dr=t1.r-t2.r, di=t1.i+t2.i;
+          V xr=dr*t.r+di*t.i, xi_=di*t.r-dr*t.i;
+          stv(Cmplx<V>(fct*(er-xi_), fct*(ei+xr)), c+i, false);
+          stv(Cmplx<V>(fct*(er+xi_), fct*(xr-ei)), c+xi+1-vl, true);
+          }
+        }
+      for (; i<=xi; ++i, --xi)
+        {
+        Tfs t1r=in[i].r, t1i=s*in[i].i, t2r=in[xi].r, t2i=-s*in[xi].i;
+        Tfs er=t1r+t2r, ei=t1i+t2i, dr=t1r-t2r, di=t1i-t2i;
+        Tfs xr=dr*tw[i].r+di*tw[i].i, xi_=di*tw[i].r-dr*tw[i].i;  // (t1-t2)*conj(tw)
+        c[i] = Tcs(fct*(er-xi_), fct*(ei+xr));
+        c[xi] = Tcs(fct*(er+xi_), fct*(xr-ei));
+        }
+      c2c(c, reinterpret_cast<Tcs *>(out), rest, false, nthreads);
+      return true;
+      }
+
     rfftp_complexify(size_t N_, const Troots<Tfs> &roots, bool vectorize=false)
       : N(N_), pass(cfftpass<Tfs>::make_pass(N/2, vectorize)), tw(N/4+1)
       {
