@@ -452,11 +452,33 @@ template<typename Tfs> class pocketfft_r
       scratch_space<Tfd> buf(N*plan->needs_copy()+plan->bufsize());
       exec_copyback(in, buf.data(), fct, fwd, nthreads);
       }
-    // see rfftpass::exec_r2c/exec_c2r; forward==false conjugates (as in r2c/c2r)
-    bool exec_r2c(const Tfs *in, Cmplx<Tfs> *out, Tfs fct, bool forward, size_t nthreads=1) const
-      { return plan->exec_r2c(in, out, fct, !forward, nthreads); }
-    bool exec_c2r(const Cmplx<Tfs> *in, Tfs *out, Tfs fct, bool forward, size_t nthreads=1) const
-      { return plan->exec_c2r(in, out, fct, forward, nthreads); }
+    /* whole transforms in numpy layout (N/2+1 complex values), in place or out of
+       place; forward==false conjugates (as in r2c/c2r). If the plan cannot do it
+       (see rfftpass::exec_r2c/exec_c2r), via the halfcomplex transform and a
+       repacking pass, as in general_r2c_c2r. */
+    void exec_r2c(const Tfs *in, Cmplx<Tfs> *out, Tfs fct, bool forward, size_t nthreads=1) const
+      {
+      if (plan->exec_r2c(in, out, fct, !forward, nthreads)) return;
+      scratch_space<Tfs> buf(N+bufsize());
+      copy_n(in, N, buf.data());
+      auto res = exec(buf.data(), buf.data()+N, Tfs(1), true, nthreads);
+      const Tfs fi = forward ? fct : -fct;
+      out[0] = Cmplx<Tfs>(res[0]*fct, 0);
+      size_t i=1, ii=1;
+      for (; i+1<N; i+=2, ++ii) out[ii] = Cmplx<Tfs>(res[i]*fct, res[i+1]*fi);
+      if (i<N) out[ii] = Cmplx<Tfs>(res[i]*fct, 0);
+      }
+    void exec_c2r(const Cmplx<Tfs> *in, Tfs *out, Tfs fct, bool forward, size_t nthreads=1) const
+      {
+      if (plan->exec_c2r(in, out, fct, forward, nthreads)) return;
+      const Tfs fi = forward ? -fct : fct;
+      out[0] = in[0].r*fct;
+      size_t i=1, ii=1;  // in place, too: out[i], out[i+1] overlap in[ii-1].i, in[ii].r
+      for (; i+1<N; i+=2, ++ii) { out[i]=in[ii].r*fct; out[i+1]=in[ii].i*fi; }
+      if (i<N) out[i] = in[ii].r*fct;
+      scratch_space<Tfs> buf(bufsize());
+      exec_copyback(out, buf.data(), Tfs(1), false, nthreads);
+      }
   };
 
 template<typename Tfs> class pocketfft_hartley

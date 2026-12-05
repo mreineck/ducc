@@ -1106,10 +1106,9 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
   auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1);
   if ((in.ndim()==1) && (in.stride(0)==1) && (out.stride(0)==1))  // directly in numpy layout?
     {
-    if constexpr (r2c)
-      { if (plan->exec_r2c(in.data(), out.data(), fct, forward, nthreads)) return; }
-    else
-      { if (plan->exec_c2r(in.data(), out.data(), fct, forward, nthreads)) return; }
+    if constexpr (r2c) plan->exec_r2c(in.data(), out.data(), fct, forward, nthreads);
+    else plan->exec_c2r(in.data(), out.data(), fct, forward, nthreads);
+    return;
     }
   auto work = [&](Scheduler &sched) {
     constexpr auto vlen = fft1d_max_simdlen<T>;
