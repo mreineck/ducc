@@ -741,48 +741,20 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       const auto &tin(iax==0? in : out);
       multi_iter<64> it(tin, out, axes[iax], sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
 
-      // n_simul: vector size
-      // n_bunch: total size of bunch (multiple of n_simul)
-      size_t n_simul=1, n_bunch=1;
       // decided by the array that is read: from the second axis on, that is out
-      bool critstride = critical_stride(tin, out, axes[iax]);
       bool nostride = (tin.stride(axes[iax])==1) && (out.stride(axes[iax])==1);
-
       const size_t l2cache=cache_info().l2;
-      constexpr size_t cacheline=64;
 
-      // working set size
+      // n_simul: SIMD width, n_bunch: lines gathered at once (a multiple of it).
+      // Contiguous lines: SIMD over only as many as fit into L2 (a line too
+      // long for L2 alone: one at a time, in place, on the vectorised plan).
+      // Strided lines: always SIMD over lines, also long ones (one at a time,
+      // they were up to 1.8x slower, at a critical stride up to 6.5x).
       auto wss = [&](size_t vl) { return sizeof(T)*(2*len*vl + plan->bufsize()); };
-      // is the FFT small enough to fit into L2 vectorized?
-      if (wss(1)>l2cache) // "long" FFT, don't execute more than one at the same time
-        {
-        n_simul=1;
-        if (critstride)  // make bunch large to reduce overall copy cost
-          {
-          n_bunch=n_simul;
-          while ((n_bunch<nmax) && (sizeof(T)*n_bunch<2*cacheline)) n_bunch*=2;
-          }
-        else if (nostride)  // simple scalar "in-place" transform
-          n_bunch=n_simul;
-        else  // we have some strides, use a medium-sized bunch
-          {
-          n_bunch=n_simul;
-          while ((n_bunch<nmax) && (sizeof(T)*n_bunch<cacheline)) n_bunch*=2;
-          }
-        }
-      else  // fairly small individual FFT, vectorizing probably beneficial
-        {
-        // if no stride, only vectorize up to a total size that still fits into L2
-        // if strided, always vectorize (TBC)
-        if (nostride)
-          {
-          n_simul = vlen;
-          while((n_simul>1) && (wss(n_simul)>l2cache)) n_simul /= 2;
-          }
-        else
-          n_simul = vlen;
-        n_bunch = lines_per_bunch<T0>(tin, out, axes[iax], len, sizeof(T), n_simul, sched.num_threads()>1);
-        }
+      size_t n_simul = vlen;
+      if (nostride)
+        while ((n_simul>1) && (wss(n_simul)>l2cache)) n_simul /= 2;
+      size_t n_bunch = lines_per_bunch<T0>(tin, out, axes[iax], len, sizeof(T), n_simul, sched.num_threads()>1);
 
       // Contiguous complex lines whose plan prefers it (cfftpass::rowwise) are
       // transformed in place one at a time: faster than SIMD over lines, which
