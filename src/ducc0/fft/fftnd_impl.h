@@ -945,18 +945,26 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
     else plan->exec_c2r(in.data(), out.data(), fct, forward, nthreads);
     return;
     }
+  size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
+  // contiguous lines whose SIMD group does not fit into L2: one at a time on
+  // the vectorised plan, splan (strided lines that long are still faster SIMD
+  // over lines, unlike in general_nd)
+  bool single = (in.stride(axis)==1) && (out.stride(axis)==1)
+    && (sizeof(T)*(fft1d_max_simdlen<T>*blen + plan->bufsize()) > cache_info().l2);
+  auto splan = single ? get_plan<pocketfft_r<T>>(len, true) : plan;
   auto work = [&](Scheduler &sched) {
     constexpr auto vlen = fft1d_max_simdlen<T>;
-    size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
-    size_t n_bunch = lines_per_bunch<T>(in, out, axis, len, sizeof(T), vlen, sched.num_threads()>1);
-    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, plan->bufsize(), (n_bunch+vlen-1)/vlen, false);
+    size_t n_simul = single ? 1 : vlen;
+    size_t n_bunch = single ? 1 : lines_per_bunch<T>(in, out, axis, len, sizeof(T), vlen, sched.num_threads()>1);
+    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, splan->bufsize(), (n_bunch+vlen-1)/vlen, false);
     multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());
-    walk_lines(it, storage, vlen, n_bunch, [&](auto &st, size_t nvec)
+    walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, size_t nvec)
       {
       using T2 = typename decay_t<decltype(st)>::datatype;
       T2 *dbuf=st.dataBuf(), *tbuf=st.transformBuf();
       size_t dstr=st.data_stride();
       auto cbuf = reinterpret_cast<Cmplx<T2> *>(dbuf+len+(len&1));
+      const auto &lplan = is_same_v<T2,T> ? *splan : *plan;
       if constexpr (r2c)
         {
         if constexpr (is_same_v<T2,T>)  // a single contiguous line: repack straight into the array
@@ -964,7 +972,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
         copy_input(it, in, dbuf, nvec, dstr);
         for (size_t k=0; k<nvec; ++k)
           {
-          auto res = plan->exec(dbuf+k*dstr, tbuf, T(1), true, nth1d);
+          auto res = lplan.exec(dbuf+k*dstr, tbuf, T(1), true, nth1d);
           auto cb = cbuf+k*(dstr/2);
           cb[0].Set(res[0]*fct, T2(0));
           size_t i=1, ii=1;
@@ -990,9 +998,9 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
           for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r*fct; db[i+1]=cb[ii].i*fi; }
           if (i<len) db[i] = cb[ii].r*fct;
           if (nvec==1)  // copy the result out from wherever the plan left it
-            dbuf = plan->exec(db, tbuf, T(1), false, nth1d);
+            dbuf = lplan.exec(db, tbuf, T(1), false, nth1d);
           else
-            plan->exec_copyback(db, tbuf, T(1), false, nth1d);
+            lplan.exec_copyback(db, tbuf, T(1), false, nth1d);
           }
         copy_output(it, dbuf, out, nvec, dstr);
         }
