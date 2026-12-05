@@ -703,15 +703,16 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       MR_assert(n_bunch<=nmax, "must not happen");
       TmpStorage<T,T0> storage(in.size()/len, len, max(plan->bufsize(),vplan->bufsize()), (n_bunch+vlen-1)/vlen, inplace);
 
-      // One bunch of n_bunch lines, or one group of lv lines (lv=1: a single
-      // line). SIMD only at width n_simul; the lines left over go one by one.
+      // One bunch of n_bunch lines (at the widest usable width only), or one
+      // group of lv lines (lv=1: a single line). Widths above n_simul are
+      // skipped; narrower ones take the lines left over after the wider groups.
       auto lines = [&](auto lvc) -> bool
         {
         constexpr size_t lv = decltype(lvc)::value;
         if constexpr ((lv==0) || ((lv>1) && !simd_exists<T0,lv>)) return false;
         else
           {
-          if (((lv>1) && (lv!=n_simul)) || (it.remaining()<lv)) return false;
+          if ((lv>n_simul) || (it.remaining()<lv)) return false;
           using T2 = typename conditional_t<(lv>1), add_vec<T,lv>, type_identity<T>>::type;
           TmpStorage2<T2,T,T0> storage2(storage);
           const auto &lplan = (lv>1) ? *plan : *vplan;

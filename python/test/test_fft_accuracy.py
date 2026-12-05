@@ -59,6 +59,8 @@ N-D (general_nd):
   (6, 1024) axis 1         contiguous lines on the row-wise SoA path
   (16, 60), (33, 17), (5, 7, 9)
                            SIMD over lines, strided and contiguous axes
+  (15, 15) axes (0, 1)     lines left over after the full-width groups at half
+                           and quarter width (15 = 8+4+2+1), both kinds of axes
 Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   1..13, 6, 10, 12         rfftpR codelets 2,3,4,5,7,9,11,13 and multipass
   32 64 100 128 1024 4096 12288 4374 65536 100000 2^20
@@ -223,7 +225,7 @@ def test_c2c_fourstep(dtype, axes):
 
 @pmp("shape, axes", [((6, 1024), (1,)), ((6, 1024), (0, 1)), ((16, 60), (0,)),
                      ((16, 60), (1, 0)), ((33, 17), (0, 1)), ((5, 7, 9), (0, 2)),
-                     ((5, 7, 9), (2, 1, 0))])
+                     ((5, 7, 9), (2, 1, 0)), ((15, 15), (0, 1))])
 @pmp("dtype", dtypes)
 def test_c2c_nd(shape, axes, dtype):
     x = crand(shape, dtype, 11)
