@@ -1073,7 +1073,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
         if constexpr (r2c)
           {
           if constexpr (lv==1)  // a single contiguous line: repack straight into the array
-            if (it.stride_out()==1) cbuf = &out.raw(it.oofs(0));
+            if ((nvec==1) && (it.stride_out()==1)) cbuf = &out.raw(it.oofs(0));
           copy_input(it, in, dbuf, nvec, dstr);
           for (size_t k=0; k<nvec; ++k)
             {
@@ -1091,7 +1091,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
           {
           const Cmplx<T2> *cin = cbuf;  // a single contiguous line: repack straight from the array
           if constexpr (lv==1)
-            if (it.stride_in()==1) cin = &in.raw(it.iofs(0));
+            if ((nvec==1) && (it.stride_in()==1)) cin = &in.raw(it.iofs(0));
           if (cin==cbuf) copy_input(it, in, cbuf, nvec, dstr/2);
           for (size_t k=0; k<nvec; ++k)
             {

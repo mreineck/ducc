@@ -72,6 +72,9 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   N-D lines of 14 1000 1022 1024 2048 20000
                            real passes (1000, 1024, 2048, 14), complexify
                            without SIMD (1022 has factor 73, 20000 > 10000)
+  (20, 256) axis 0, complex side contiguous along the axis
+                           long double (vl=1): bunches of single lines at a
+                           critical stride, never repacked in the array
 DCT/DST/Hartley (fft.h; lengths len_r2r, odd and even, with primes 17, 127, 137):
   DCT-1 / DST-1 via a real FFT of length 2(N-1) / 2(N+1), types 2 and 3 via one
   of length N, type 4 via a complex FFT of length N/2 (N even) or a real FFT of
@@ -158,6 +161,11 @@ def check(res, ref, dtype, n, what, cbound=C_BOUND):
 
 def scale(inorm, n):
     return LD(1) if inorm == 0 else 1/np.sqrt(LD(n)) if inorm == 1 else 1/LD(n)
+
+
+def along(shape, axis, dtype):
+    """zeros of the given shape, contiguous along axis"""
+    return np.moveaxis(np.zeros(shape[:axis]+shape[axis+1:]+(shape[axis],), dtype), -1, axis)
 
 
 def crand(shape, dtype, seed):
@@ -283,7 +291,8 @@ def test_r2c_c2r_1d(n, dtype):
 
 
 @pmp("shape, axis", [((3, 14), 1), ((3, 1000), 1), ((3, 1022), 1), ((3, 1024), 1),
-                     ((3, 2048), 1), ((2, 20000), 1), ((1000, 3), 0), ((17, 5), 0)])
+                     ((3, 2048), 1), ((2, 20000), 1), ((1000, 3), 0), ((17, 5), 0),
+                     ((20, 256), 0)])
 @pmp("dtype", dtypes)
 def test_r2c_c2r_nd(shape, axis, dtype):
     rng = np.random.default_rng(5)
@@ -291,10 +300,17 @@ def test_r2c_c2r_nd(shape, axis, dtype):
     n = shape[axis]
     ref = np.apply_along_axis(ref_r2c, axis, x)
     check(fft.r2c(x, axes=(axis,), forward=True, nthreads=2), ref, dtype, n, f"r2c {shape} {axis}")
+    out = along(ref.shape, axis, ctype[dtype])
+    fft.r2c(x, axes=(axis,), forward=True, out=out)
+    check(out, ref, dtype, n, f"r2c out contiguous along the axis {shape} {axis}")
     c = crand(ref.shape, dtype, 9)
     refr = np.apply_along_axis(ref_c2r, axis, c, n)
     check(fft.c2r(c, axes=(axis,), lastsize=n, forward=False, inorm=2), refr/n,
           dtype, n, f"c2r {shape} {axis}")
+    c2 = along(c.shape, axis, c.dtype)
+    c2[...] = c
+    check(fft.c2r(c2, axes=(axis,), lastsize=n, forward=False, inorm=2), refr/n,
+          dtype, n, f"c2r in contiguous along the axis {shape} {axis}")
 
 
 len_r2r = [2, 3, 4, 5, 8, 9, 16, 17, 30, 64, 100, 127, 128, 137, 255, 256, 1000]
