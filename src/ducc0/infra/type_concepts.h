@@ -54,8 +54,18 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #ifndef DUCC0_TYPE_CONCEPTS_H
 #define DUCC0_TYPE_CONCEPTS_H
 
-#include <concepts>
+#include "ducc0/infra/cpp17_compat.h"
 #include <complex>
+
+#ifdef DUCC0_CPP17_MODE
+#define DUCC0_FPSCALAR typename
+#define DUCC0_INTEGRAL typename
+#define DUCC0_CONCEPT(arg) typename
+#define DUCC0_REQUIRES(arg)
+#define DUCC0_EXPLICIT(arg)
+#else
+
+#include <concepts>
 
 namespace DUCC0_NAMESPACE {
 
@@ -79,6 +89,14 @@ using detail_type_concepts::fp_scalar;
 using detail_type_concepts::real_type_t;
 using detail_type_concepts::fp_or_complex;
 
+#define DUCC0_FPSCALAR fp_scalar
+#define DUCC0_INTEGRAL integral
+#define DUCC0_CONCEPT(arg) arg
+#define DUCC0_REQUIRES(arg) requires(arg)
+#define DUCC0_EXPLICIT(arg) explicit(arg)
+
 }
+
+#endif
 
 #endif

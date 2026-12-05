@@ -5,7 +5,13 @@ cmake_minimum_required(VERSION 3.30.3)
 project(${SKBUILD_PROJECT_NAME} LANGUAGES CXX)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
-set(CMAKE_CXX_STANDARD 20)
+
+if(DEFINED ENV{DUCC0_CPP17})
+    set(CMAKE_CXX_STANDARD 17)
+else()
+    set(CMAKE_CXX_STANDARD 20)
+endif()
+
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -139,6 +145,7 @@ else ()
         set(DUCC0_ARCH_FLAGS "" CACHE STRING "Compiler flags for specifying target architecture.")
     endif ()
     message(STATUS "CPU supports: ${RUN_OUTPUT}")
+    message(STATUS "Using MSVC flags: ${DUCC0_ARCH_FLAGS}")
 endif ()
 
 include_directories(${CMAKE_SOURCE_DIR}/src)
@@ -157,9 +164,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
     set (DUCC0_STRIP_FLAGS -s)
 endif()
 
-# We need to add a special flag to make MSVC recognize __VA_OPT__ ... sigh
+# Extra shenanigans for MSVC
 if(MSVC)
     SET (COMP_OPTS ${COMP_OPTS} "/Zc:preprocessor")
+    SET (COMP_OPTS ${COMP_OPTS} "/Zc:__cplusplus")
 endif()
 
 SET (COMP_OPTS ${COMP_OPTS} ${DUCC0_WARN_FLAGS})

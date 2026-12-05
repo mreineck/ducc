@@ -62,7 +62,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <memory>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <algorithm>
 #include <functional>
@@ -70,6 +69,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <utility>
 #include <vector>
 #include <typeindex>
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/useful_macros.h"
 #include "ducc0/math/cmplx.h"
 #include "ducc0/infra/error_handling.h"
@@ -137,20 +137,11 @@ template <typename Tfs> class cfftp1: public cfftpass<Tfs>
 #else
 #define DUCC0_GCC142_ICE 0
 #endif
-// if the second version works reliably, I'd like to switch to that one,
-// but it's purely aesthetic ...
-#if 0
+
 template<typename F, size_t... I> DUCC0_ALWAYS_INLINE void static_for_impl(F &f, index_sequence<I...>)
   { (f(integral_constant<size_t,I>()), ...); }
 template<size_t N, typename F> DUCC0_ALWAYS_INLINE void static_for(F &&f)
   { static_for_impl(f, make_index_sequence<N>()); }
-#else
-template<size_t N, typename F> DUCC0_ALWAYS_INLINE void static_for(F &&f)
-  {
-  [&]<size_t... Is>(index_sequence<Is...>) DUCC0_LAMBDA_INLINE {(f(integral_constant<size_t,Is>()), ...);}
-    (make_index_sequence<N>());
-  }
-#endif
 /* For a loop over n items: calls f(V(), m) with the SIMD type V of the widest
    width v (>=2) that is <= n, and returns m. f runs vectors over the items
    below m, the last one overlapping if m%v!=0 (an out-of-place loop computes
@@ -246,7 +237,7 @@ struct ct_cs { long double c, s; };
    just double (e.g. on arm64 macOS), so the angle is reduced exactly, in
    integers, to the nearest quarter turn q, and the Taylor series of the rest
    (|x|<=pi/4) is summed from the smallest term: at most 1.6 ulp in double. */
-consteval ct_cs ct_sincos(size_t num, size_t den)
+DUCC0_CONSTEVAL ct_cs ct_sincos(size_t num, size_t den)
   {
   num %= den;
   size_t q = (8*num+den)/(2*den);
@@ -259,13 +250,13 @@ consteval ct_cs ct_sincos(size_t num, size_t den)
   const ct_cs res[4] = {{c,s}, {-s,c}, {-c,-s}, {s,-c}};
   return res[q&3];
   }
-consteval bool ct_isprime(size_t n)
+DUCC0_CONSTEVAL bool ct_isprime(size_t n)
   {
   for (size_t d=2; d*d<=n; ++d) if (n%d==0) return false;
   return n>1;
   }
 // first factor R1 of the split R=R1*R2 used by the codelet
-consteval size_t ct_split(size_t n)
+DUCC0_CONSTEVAL size_t ct_split(size_t n)
   {
   size_t res=1;  // largest divisor d>1 with d*d<=n
   for (size_t d=2; d*d<=n; ++d) if (n%d==0) res=d;
@@ -273,7 +264,7 @@ consteval size_t ct_split(size_t n)
   }
 template<size_t R, typename Tfs> struct SingletonTab
   { Tfs c[(R-1)/2][(R-1)/2], s[(R-1)/2][(R-1)/2]; };
-template<size_t R, typename Tfs> consteval SingletonTab<R,Tfs> ct_singleton()
+template<size_t R, typename Tfs> DUCC0_CONSTEVAL SingletonTab<R,Tfs> ct_singleton()
   {
   SingletonTab<R,Tfs> res{};
   for (size_t j=0; j<(R-1)/2; ++j)
@@ -322,7 +313,7 @@ template<size_t R, bool fwd, typename Tfs, typename V>
     { C t=x[0]; x[0]=t+x[1]; x[1]=t-x[1]; }
   else if constexpr (ct_isprime(R))  // Singleton's algorithm
     {
-    constexpr size_t h=(R-1)/2;
+    static constexpr size_t h=(R-1)/2;  // "static" added for MSVC
     constexpr auto cs = ct_singleton<R,Tfs>();
     array<C,h> t, d;
     static_for<h>([&](auto j) DUCC0_LAMBDA_INLINE{ t[j]=x[j+1]+x[R-1-j]; d[j]=x[j+1]-x[R-1-j]; });
@@ -341,7 +332,7 @@ template<size_t R, bool fwd, typename Tfs, typename V>
     }
   else  // Cooley-Tukey, R = R1*R2
     {
-    constexpr size_t R1=ct_split(R), R2=R/R1;
+    static constexpr size_t R1=ct_split(R), R2=R/R1;  // "static" added for MSVC
     array<C,R> t;
     static_for<R2>([&](auto n2) DUCC0_LAMBDA_INLINE
       {
@@ -349,7 +340,7 @@ template<size_t R, bool fwd, typename Tfs, typename V>
       static_for<R1>([&](auto n1) DUCC0_LAMBDA_INLINE{ y[n1]=x[n1*R2+n2]; });
       dft<R1,fwd,Tfs>(y);
       static_for<R1>([&](auto k1) DUCC0_LAMBDA_INLINE
-        { t[n2*R1+k1]=twmul<decltype(n2)::value*decltype(k1)::value,R,fwd,Tfs>(y[k1]); });
+        { t[n2*R1+k1]=twmul<remove_reference_t<decltype(n2)>::value*decltype(k1)::value,R,fwd,Tfs>(y[k1]); });
       });
     static_for<R1>([&](auto k1) DUCC0_LAMBDA_INLINE
       {
@@ -393,6 +384,16 @@ template<bool fwd, typename Tfs, typename C, size_t M>
     });
   }
 
+//FIXME: we should move this to simd.h at some point
+#if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
+template<auto F, typename Tfv, size_t... P> DUCC0_ALWAYS_INLINE Tfv shuf_impl
+  (const Tfv &a, const Tfv &b, index_sequence<P...>)
+  {
+  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
+  return __builtin_bit_cast(Tfv, __builtin_shufflevector(__builtin_bit_cast(G, a),
+    __builtin_bit_cast(G, b), F(P)...));
+  }
+#endif
 /* Lane shuffles on SIMD types: lane P of the result is lane F(P) of the
    concatenation of a and b. The index patterns are constexpr functions, not
    lambdas, because clang does not accept constants of an enclosing lambda
@@ -400,10 +401,7 @@ template<bool fwd, typename Tfs, typename C, size_t M>
 template<auto F, typename Tfv> DUCC0_ALWAYS_INLINE Tfv shuf(const Tfv &a, const Tfv &b)
   {
 #if (defined(__GNUC__) && (__GNUC__>=12)) || defined(__clang__)
-  typedef typename Tfv::value_type G __attribute__((vector_size(sizeof(Tfv))));
-  return [&]<size_t... P>(index_sequence<P...>)
-    { return bit_cast<Tfv>(__builtin_shufflevector(bit_cast<G>(a), bit_cast<G>(b), F(P)...)); }
-    (make_index_sequence<Tfv::size()>());
+  return shuf_impl<F>(a, b, make_index_sequence<Tfv::size()>());
 #else
   constexpr size_t n = Tfv::size();
   Tfv res;

@@ -57,8 +57,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <algorithm>
 #include <array>
-#include <concepts>
-#include <span>
 #include <vector>
 #include <memory>
 #include <numeric>
@@ -67,7 +65,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <iterator>
 #include <limits>
 #include <tuple>
+#include "ducc0/infra/cpp17_compat.h"
 #include "ducc0/infra/useful_macros.h"
+#include "ducc0/infra/type_concepts.h"
 #include "ducc0/infra/error_handling.h"
 #include "ducc0/infra/aligned_array.h"
 #include "ducc0/infra/misc_utils.h"
@@ -82,14 +82,14 @@ using namespace std;
 struct uninitialized_dummy {};
 inline constexpr uninitialized_dummy UNINITIALIZED;
 
-inline void page_in_memory2(char *ptr, size_t sz, size_t nthreads=1)
+static inline void page_in_memory2(char *ptr, size_t sz, size_t nthreads=1)
   {
   if (sz==0) return;
 // FIXME: can we determine the real page size for the underlying chunk of memory?
   size_t pagesize = 4096;
   size_t npages = (sz+pagesize-1)/pagesize;
 // FIXME: perhaps reduce nthreads if number of pages is low?
-  nthreads = min(nthreads, max(size_t(1), npages/1024));
+  nthreads = min(adjust_nthreads(nthreads), max(size_t(1), npages/1024));
   execParallel(npages, nthreads, [&](size_t lo, size_t hi) {
   for (size_t i=lo; i<hi; ++i)
     ptr[i*pagesize]=char(1);  // touch the memory page with a write access
@@ -103,11 +103,6 @@ struct PAGE_IN
   size_t nthreads;
   explicit PAGE_IN(size_t nthreads_) : nthreads(nthreads_) {}
   };
-
-/// Optional initialization argument of the allocating array constructors:
-/// UNINITIALIZED or PAGE_IN(nthreads). Without one, entries are value-initialized.
-template<typename T> concept mav_init
-  = same_as<T, uninitialized_dummy> || same_as<T, PAGE_IN>;
 
 template<typename T> class cmembuf
   {
@@ -147,16 +142,16 @@ template<typename T> class cmembuf
     void assign(const cmembuf &other)
       { ptr = other.ptr; }
     // read access to element #i
-    template<integral I> const T &raw(I i) const
+    template<DUCC0_INTEGRAL I> const T &raw(I i) const
       { return data()[i]; }
     // read access to data area
     const T *data() const
       { return ptr.get(); }
 
     // prefetch the specified element for reading
-    template<integral I> void prefetch_r(I i) const
+    template<DUCC0_INTEGRAL I> void prefetch_r(I i) const
       { DUCC0_PREFETCH_R(&data()[i]); }
-    template<integral I> void prefetch_w(I i) const
+    template<DUCC0_INTEGRAL I> void prefetch_w(I i) const
       { DUCC0_PREFETCH_W(&data()[i]); }
   };
 
@@ -188,11 +183,18 @@ struct slice
     }
   };
 
+#ifndef DUCC0_CPP17_MODE
+/// Optional initialization argument of the allocating array constructors:
+/// UNINITIALIZED or PAGE_IN(nthreads). Without one, entries are value-initialized.
+template<typename T> concept mav_init
+  = same_as<T, uninitialized_dummy> || same_as<T, PAGE_IN>;
+#endif
+
 // C-contiguous strides for shape \a shp, written to \a str
 template<size_t Extent> inline void shape2stride(span<const size_t, Extent> shp, span<ptrdiff_t, Extent> str)
   {
   ptrdiff_t stride=1;
-  if constexpr (Extent==std::dynamic_extent)
+  if constexpr (Extent==dynamic_extent)
     {
     MR_assert(shp.size()==str.size(), "dimensions mismatch");
     for (size_t i=shp.size(); i>0; --i)
@@ -208,35 +210,31 @@ template<size_t Extent> inline void shape2stride(span<const size_t, Extent> shp,
       stride*=ptrdiff_t(shp[i-1]);
       }
   }
+
+template<size_t N, size_t ...Is> DUCC0_ALWAYS_INLINE void shape2stride_impl(const array<size_t, N> &shp,
+  array<ptrdiff_t, N> &str, index_sequence<Is...>)
+  {
+  [[maybe_unused]] ptrdiff_t stride=1;
+  ((str[N-1-Is]=stride, stride*=ptrdiff_t(shp[N-1-Is])), ...);
+  }
 template<size_t N> inline void shape2stride(const array<size_t, N> &shp,
   array<ptrdiff_t, N> &str)
-  {
-  [&]<size_t... Is>(index_sequence<Is...>)
-    {
-    [[maybe_unused]] ptrdiff_t stride=1;
-    ((str[N-1-Is]=stride, stride*=ptrdiff_t(shp[N-1-Is])), ...);
-    }(make_index_sequence<N>{});
-  }
+  { shape2stride_impl(shp, str, make_index_sequence<N>{}); }
 
 // Number of entries of an array with shape \a shp
 inline size_t shape_size(span<const size_t> shp)
-// It would be nice to use fold_left here, but this would be the only
-// line in the code that requires C++23 at the moment.
-#if 1
   { return reduce(shp.begin(), shp.end(), size_t(1), multiplies<>()); }
-#else
-  { return ranges::fold_left(shp, size_t(1), multiplies<>()); }
-#endif
+
+template<size_t N, size_t ...Is> DUCC0_ALWAYS_INLINE size_t shape_size_impl(
+  const array<size_t, N> &shp, index_sequence<Is...>)
+  { return (size_t(1) * ... * shp[Is]); }
 template<size_t N> inline size_t shape_size(const array<size_t, N> &shp)
-  {
-  return [&]<size_t... Is>(index_sequence<Is...>)
-    { return (size_t(1) * ... * shp[Is]); }(make_index_sequence<N>{});
-  }
+  { return shape_size_impl(shp, make_index_sequence<N>{}); }
 
 template<size_t Extent> inline bool is_contiguous(span<const size_t, Extent> shp, span<const ptrdiff_t, Extent> str)
   {
   ptrdiff_t stride=1;
-  if constexpr (Extent==std::dynamic_extent)
+  if constexpr (Extent==dynamic_extent)
     {
     MR_assert(shp.size()==str.size(), "dimensions mismatch");
     for (size_t i=shp.size(); i>0; --i)
@@ -255,7 +253,7 @@ template<size_t Extent> inline bool is_contiguous(span<const size_t, Extent> shp
   }
 
 // Offset of the entry at multi-index \a ns for strides \a str
-template<integral... Ns> inline ptrdiff_t strided_idx(
+template<DUCC0_INTEGRAL... Ns> inline ptrdiff_t strided_idx(
   [[maybe_unused]] span<const ptrdiff_t> str, Ns... ns)
   {
   ptrdiff_t res=0;
@@ -298,8 +296,13 @@ inline void transpose_info(span<const size_t> shp, span<const ptrdiff_t> str,
   }
 
 /// Number of dimensions that remain after applying \a slices
+// To be replaced with ranges::count_if at some point
 inline size_t subdata_ndim(span<const slice> slices)
-  { return size_t(ranges::count_if(slices, [](const slice &x){ return x.beg!=x.end; })); }
+  {
+  size_t res=0;
+  for (const auto &s: slices) if (s.beg!=s.end) ++res;
+  return res;
+  }
 
 // Returns the offset; writes the output shape/stride (sized by the caller)
 inline ptrdiff_t subdata_info(span<const size_t> shp, span<const ptrdiff_t> str,
@@ -362,7 +365,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
   {
   public:
     static constexpr bool dyn = (R==dynamic_rank);
-    static constexpr size_t newR (auto val) { return dyn ? R : val; }
+    template<typename Arg> static constexpr size_t newR (Arg val) { return dyn ? R : val; }
     using shape_t  = conditional_t<dyn, vector<size_t>,    Tcontainer<size_t, R>   >;
     using stride_t = conditional_t<dyn, vector<ptrdiff_t>, Tcontainer<ptrdiff_t, R>>;
 
@@ -388,7 +391,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       : shp(shape_), str(stride_), sz(shape_size(shp))
       { MR_assert(shp.size()==str.size(), "dimensions mismatch"); }
     /// Same, taking over the storage of \a shape_ and \a stride_.
-    mav_info_proto(shape_t &&shape_, stride_t &&stride_) requires dyn
+    mav_info_proto(shape_t &&shape_, stride_t &&stride_) DUCC0_REQUIRES(dyn)
       : shp(std::move(shape_)), str(std::move(stride_)), sz(shape_size(shp))
       { MR_assert(shp.size()==str.size(), "dimensions mismatch"); }
     /// Constructs an object with the given shape and computes the strides
@@ -398,13 +401,13 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
     /// Converts between fixed and dynamic rank: implicitly towards dynamic
     /// rank, explicitly (with a runtime check) towards fixed rank.
     template<template<typename, size_t> typename Tc2, size_t R2>
-      requires (dyn || (R2==dynamic_rank))
-    explicit(!dyn) mav_info_proto(const mav_info_proto<Tc2, R2> &other)
+      DUCC0_REQUIRES (dyn || (R2==dynamic_rank))
+    DUCC0_EXPLICIT(!dyn) mav_info_proto(const mav_info_proto<Tc2, R2> &other)
       : shp(zeros<shape_t>(other.ndim())), str(zeros<stride_t>(other.ndim())),
         sz(other.size())
       {
-      ranges::copy(other.shape(), shp.begin());
-      ranges::copy(other.stride(), str.begin());
+      copy(other.shape().begin(), other.shape().end(), shp.begin());
+      copy(other.stride().begin(), other.stride().end(), str.begin());
       }
     void assign(const mav_info_proto &other)
       {
@@ -441,7 +444,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       { return shp==other; }
     /// Returns the one-dimensional index of an entry from the given
     /// multi-dimensional index tuple, taking strides into account.
-    template<integral... Ns> ptrdiff_t idx(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> ptrdiff_t idx(Ns... ns) const
       {
       if constexpr (dyn)
         MR_assert(ndim()==sizeof...(ns), "incorrect number of indices");
@@ -451,7 +454,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       }
     ptrdiff_t idx(const shape_t &ns) const
       { return idxval(ns.begin(), ns.end()); }
-    template<random_access_iterator RAiter> ptrdiff_t idxval(RAiter beg, RAiter end) const
+    template<DUCC0_CONCEPT(random_access_iterator) RAiter> ptrdiff_t idxval(RAiter beg, RAiter end) const
       {
       MR_assert(ndim()==size_t(end-beg), "incorrect number of indices");
       ptrdiff_t res = 0;
@@ -459,7 +462,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       return res;
       }
     /// Returns the common broadcast shape of *this and \a shp2
-    shape_t bcast_shape(const shape_t &shp2) const requires dyn
+    shape_t bcast_shape(const shape_t &shp2) const DUCC0_REQUIRES(dyn)
       {
       shape_t res(max(shp.size(), shp2.size()), 1);
       for (size_t i=0; i<shp.size(); ++i)
@@ -475,7 +478,7 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
         }
       return res;
       }
-    void bcast_to_shape(const shape_t &shp2) requires dyn
+    void bcast_to_shape(const shape_t &shp2) DUCC0_REQUIRES(dyn)
       {
       MR_assert(shp2.size()>=shp.size(), "cannot reduce dimensionality");
       stride_t newstr(shp2.size(), 0);
@@ -533,8 +536,8 @@ template<template<typename, size_t> typename Tcontainer, size_t R> class mav_inf
       auto newshp = zeros<typename res_t::shape_t>(ndim()+1);
       auto newstr = zeros<typename res_t::stride_t>(ndim()+1);
       newshp[0] = 1;
-      ranges::copy(shp, newshp.begin()+1);
-      ranges::copy(str, newstr.begin()+1);
+      copy(shp.begin(), shp.end(), newshp.begin()+1);
+      copy(str.begin(), str.end(), newstr.begin()+1);
       return res_t(newshp, newstr);
       }
 
@@ -620,8 +623,8 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       : tinfo(shp_, str_), tbuf(buf) {}
     /// Converts between fixed and dynamic rank: implicitly towards dynamic
     /// rank, explicitly (with a runtime check) towards fixed rank.
-    template<size_t R2> requires ((R2!=R) && (dyn || (R2==dynamic_rank)))
-    explicit(!dyn) cmav(const cmav<T, R2> &other)
+    template<size_t R2> DUCC0_REQUIRES ((R2!=R) && (dyn || (R2==dynamic_rank)))
+    DUCC0_EXPLICIT(!dyn) cmav(const cmav<T, R2> &other)
       : tinfo(other), tbuf(other) {}
 
     // no-op. Needed for template tricks.
@@ -634,14 +637,14 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       }
 
     /// Returns the data entry at the given set of indices.
-    template<integral... Ns> const T &operator()(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> const T &operator()(Ns... ns) const
       { return raw(idx(ns...)); }
     const T &operator()(const shape_t &ns) const
       { return raw(idx(ns)); }
-    template<random_access_iterator RAiter> const T& val(RAiter beg, RAiter end) const
+    template<DUCC0_CONCEPT(random_access_iterator) RAiter> const T& val(RAiter beg, RAiter end) const
       { return raw(idxval(beg, end)); }
 
-    template<integral... Ns> void prefetch_r(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> void prefetch_r(Ns... ns) const
       { tbuf::prefetch_r(idx(ns...)); }
     void prefetch_r(const shape_t &ns) const
       { tbuf::prefetch_r(idx(ns)); }
@@ -658,11 +661,12 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
     /// selects one index and drops the axis, a slice keeps the axis
     /// (slice() keeps all of it). For fixed rank, the result rank is
     /// computed at compile time; for dynamic rank, it stays dynamic.
-    template<typename... S> requires (((integral<S> || same_as<S, slice>) && ...)
+    template<typename... S> DUCC0_REQUIRES (((integral<S> || same_as<S, slice>) && ...)
       && (dyn || (sizeof...(S)==R)))
     auto sub(S... s) const
       {
-      constexpr size_t nd2 = newR((size_t(!integral<S>) + ... + 0));
+      static_assert(dyn || (sizeof...(S)==R), "sub: bad argument set");
+      constexpr size_t nd2 = newR((size_t(is_same_v<S,slice>) + ... + 0));
       const array<slice, sizeof...(S)> slc{slice(s)...};
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slc);
       return cmav<T, nd2>(std::move(ninfo), data()+nofs, *this);
@@ -679,12 +683,12 @@ template<typename T, size_t R> class cmav: public mav_info<R>, public cmembuf<T>
       {
       // one-element buffer, broadcast to the full shape via zero strides
       auto tshp = zeros<shape_t>(shape.size());
-      ranges::fill(tshp, 1);
+      fill(tshp.begin(), tshp.end(), 1);
       cmav tmp(tshp);
       const_cast<T &>(tmp.raw(0)) = value;
       return cmav(tmp, shape, zeros<stride_t>(shape.size()));
       }
-    static cmav build_empty() requires (!dyn)
+    static cmav build_empty() DUCC0_REQUIRES (!dyn)
       { return cmav(static_cast<T *>(nullptr), shape_t{}); }
     [[nodiscard]] cmav transpose(const shape_t &axes) const
       { return cmav(tinfo::transpose(axes), *this); }
@@ -750,8 +754,8 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
       : parent(other, shp_, str_) {}
     /// Converts between fixed and dynamic rank: implicitly towards dynamic
     /// rank, explicitly (with a runtime check) towards fixed rank.
-    template<size_t R2> requires ((R2!=R) && (dyn || (R2==dynamic_rank)))
-    explicit(!dyn) vmav(const vmav<T, R2> &other)
+    template<size_t R2> DUCC0_REQUIRES ((R2!=R) && (dyn || (R2==dynamic_rank)))
+    DUCC0_EXPLICIT(!dyn) vmav(const vmav<T, R2> &other)
       : parent(other) {}
 
     void assign(const vmav &other)
@@ -761,15 +765,15 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
     // Needed for template tricks.
     vmav<T, dynamic_rank> to_fmav() const { return *this; }
 
-    template<integral... Ns> T &operator()(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> T &operator()(Ns... ns) const
       { return raw(idx(ns...)); }
     T &operator()(const shape_t &ns) const
       { return raw(idx(ns)); }
-    template<random_access_iterator RAiter> T &val(RAiter beg, RAiter end) const
+    template<DUCC0_CONCEPT(random_access_iterator) RAiter> T &val(RAiter beg, RAiter end) const
       { return raw(idxval(beg, end)); }
 
     using parent::prefetch_r;
-    template<integral... Ns> void prefetch_w(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> void prefetch_w(Ns... ns) const
       { tbuf::prefetch_w(idx(ns...)); }
     void prefetch_w(const shape_t &ns) const
       { tbuf::prefetch_w(idx(ns)); }
@@ -781,11 +785,12 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
       return {std::move(ninfo), data()+nofs, *this};
       }
     /// Writable counterpart of cmav::sub().
-    template<typename... S> requires (((integral<S> || same_as<S, slice>) && ...)
+    template<typename... S> DUCC0_REQUIRES (((DUCC0_INTEGRAL<S> || same_as<S, slice>) && ...)
       && (dyn || (sizeof...(S)==R)))
     auto sub(S... s) const
       {
-      constexpr size_t nd2 = newR((size_t(!integral<S>) + ... + 0));
+      static_assert(dyn || (sizeof...(S)==R), "sub: bad argument set");
+      constexpr size_t nd2 = newR((size_t(is_same_v<S,slice>) + ... + 0));
       const array<slice, sizeof...(S)> slc{slice(s)...};
       auto [ninfo, nofs] = tinfo::template subdata<nd2>(slc);
       return vmav<T, nd2>(std::move(ninfo), data()+nofs, *this);
@@ -794,10 +799,10 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
     T *data() const
      { return tbuf::ptr.get(); }
     // read access to element #i
-    template<integral I> T &raw(I i) const
+    template<DUCC0_INTEGRAL I> T &raw(I i) const
       { return data()[i]; }
 
-    static vmav build_empty() requires (!dyn)
+    static vmav build_empty() DUCC0_REQUIRES (!dyn)
       { return vmav(static_cast<T *>(nullptr), shape_t{}); }
 
     /** Returns a writable array with the specified shape.
@@ -806,7 +811,7 @@ template<typename T, size_t R> class vmav: public cmav<T, R>
      *  allocated memory slightly if necessary.
      *  \a init is forwarded to the constructor (e.g., UNINITIALIZED or
      *  PAGE_IN). Without it, the array data is default-initialized. */
-    template<mav_init... Tinit> requires (sizeof...(Tinit)<=1)
+    template<DUCC0_CONCEPT(mav_init)... Tinit>
     static vmav build_noncritical(const shape_t &shape, Tinit... init)
       {
       auto shape2 = noncritical_shape(shape, sizeof(T));
@@ -1081,7 +1086,7 @@ template<typename T, size_t ndim> class mavref
     using element_type = T;
     using value_type = remove_cv_t<T>;
     mavref(const mav_info<ndim> &info_, T *d_) : info(info_), d(d_) {}
-    template<integral... Ns> T &operator()(Ns... ns) const
+    template<DUCC0_INTEGRAL... Ns> T &operator()(Ns... ns) const
       { return d[info.idx(ns...)]; }
     /// Returns the total number of entries in the object.
     size_t size() const { return info.size(); }
@@ -1111,13 +1116,12 @@ template<typename T, size_t ndim>
   mavref<T, ndim> make_mavref(const mav_info<ndim> &info_, T *d_)
   { return mavref<T, ndim>(info_, d_); }
 
+template<typename Tptrs, typename Tinfos, size_t... Is>
+  auto make_mavrefs(const Tptrs &ptrs, const Tinfos &infos, index_sequence<Is...>)
+  { return make_tuple(make_mavref(get<Is>(infos), get<Is>(ptrs))...); }
 template<typename Tptrs, typename Tinfos>
   auto make_mavrefs(const Tptrs &ptrs, const Tinfos &infos)
-  {
-  return [&]<size_t... Is>(index_sequence<Is...>)
-    { return make_tuple(make_mavref(get<Is>(infos), get<Is>(ptrs))...); }
-    (make_index_sequence<tuple_size_v<Tptrs>>{});
-  }
+  { return make_mavrefs(ptrs, infos, make_index_sequence<tuple_size_v<Tptrs>>()); }
 
 template<size_t ndim> auto make_infos(const fmav_info &info)
   {

@@ -454,7 +454,7 @@ template<typename T2, typename T, typename T0> class TmpStorage2
    back. Three cases: lines adjacent in memory (plain vector loads/stores),
    contiguous lines (vlen x vlen register transposes), general strides
    (lane by lane). */
-template <simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
+template <DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
   const cfmav<Cmplx<typename Tsimd::value_type>> &src, Cmplx<Tsimd> * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
@@ -485,7 +485,7 @@ template <simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const 
         dst[j0*vstr+i].i[j1] = ptr[it.iofs(j0*vlen+j1,i)].i;
         }
   }
-template <simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
+template <DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
   const cfmav<typename Tsimd::value_type> &src, Tsimd * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
@@ -531,7 +531,7 @@ template <typename Tbuf, typename Titer, typename T> DUCC0_NOINLINE void copy_in
   const cfmav<T> &src, Tbuf * DUCC0_RESTRICT dst)
   { copy_input(it, src, dst, 1, 0); }
 
-template<simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
+template<DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
   const Cmplx<Tsimd> * DUCC0_RESTRICT src, const vfmav<Cmplx<typename Tsimd::value_type>> &dst, size_t nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
@@ -559,7 +559,7 @@ template<simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const 
       for (size_t j1=0; j1<vlen; ++j1)
         ptr[it.oofs(j0*vlen+j1,i)].Set(src[j0*vstr+i].r[j1],src[j0*vstr+i].i[j1]);
   }
-template<simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
+template<DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
   const Tsimd * DUCC0_RESTRICT src, const vfmav<typename Tsimd::value_type> &dst, size_t nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
@@ -1123,7 +1123,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
                    : (nostride || (sizeof(T)*vlen>16) || !large_l1()) ? vlen  // see general_nd
                    : vlen*max<size_t>(1, cacheline/(sizeof(T)*vlen));
     TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, plan->bufsize(), (n_bunch+vlen-1)/vlen, false);
-    multi_iter<nmax> it(in, out, axis, sched.num_threads(), sched.thread_num());
+    multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
     // one bunch of n_bunch lines, or one group of lv lines (lv=1: a single line)
     auto lines = [&](auto lvc) -> bool
       {

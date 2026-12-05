@@ -54,16 +54,46 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <sstream>
 #include <stdexcept>
+#include "ducc0/infra/cpp17_compat.h"
+#ifndef DUCC0_CPP17_MODE
 #include <source_location>
+#endif
 #include "ducc0/infra/useful_macros.h"
 
 namespace DUCC0_NAMESPACE {
 
 namespace detail_error_handling {
 
+#ifdef DUCC0_CPP17_MODE
+#if defined (__GNUC__)
+#define DUCC0_ERROR_HANDLING_LOC_ ::DUCC0_NAMESPACE::detail_error_handling::CodeLocation(__FILE__, __LINE__, __PRETTY_FUNCTION__)
+#else
+#define DUCC0_ERROR_HANDLING_LOC_ ::DUCC0_NAMESPACE::detail_error_handling::CodeLocation(__FILE__, __LINE__)
+#endif
+#else
 #define DUCC0_ERROR_HANDLING_LOC_ ::DUCC0_NAMESPACE::detail_error_handling::CodeLocation(std::source_location::current())
+#endif
 
-// to be replaced with std::source_location once generally available
+#ifdef DUCC0_CPP17_MODE
+class CodeLocation
+  {
+  private:
+    const char *file, *func;
+    int line;
+
+  public:
+    CodeLocation(const char *file_, int line_, const char *func_=nullptr)
+      : file(file_), func(func_), line(line_) {}
+
+    inline ::std::ostream &print(::std::ostream &os) const
+      {
+      os << "\n" << file <<  ": " <<  line;
+      if (func) os << " (" << func << ")";
+      os << ":\n";
+      return os;
+      }
+  };
+#else
 class CodeLocation
   {
   private:
@@ -81,6 +111,7 @@ class CodeLocation
                 << loc.column() << " (" << loc.function_name() << ")" << ":\n";
       }
   };
+#endif
 
 inline ::std::ostream &operator<<(::std::ostream &os, const CodeLocation &loc)
   { return loc.print(os); }
@@ -96,6 +127,22 @@ template<typename ...Args>
     throw ::std::runtime_error(msg.str());
   }
 
+#ifdef DUCC0_CPP17_MODE
+/// Throws a std::runtime_error containing the code location and the
+/// passed arguments.
+#define MR_fail(...) \
+  do { \
+    ::DUCC0_NAMESPACE::detail_error_handling::fail__(DUCC0_ERROR_HANDLING_LOC_, "\n", ##__VA_ARGS__, "\n"); \
+    } while(0)
+
+/// If \a cond is false, throws a std::runtime_error containing the code
+/// location and the passed arguments.
+#define MR_assert(cond,...) \
+  do { \
+    if (cond); \
+    else { MR_fail("Assertion failure\n", ##__VA_ARGS__); } \
+    } while(0)
+#else
 /// Throws a std::runtime_error containing the code location and the
 /// passed arguments.
 #define MR_fail(...) \
@@ -110,7 +157,7 @@ template<typename ...Args>
     if (cond); \
     else { MR_fail("Assertion failure\n" __VA_OPT__(,) __VA_ARGS__); } \
     } while(0)
-
+#endif
 }}
 
 #endif
