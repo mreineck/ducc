@@ -187,6 +187,12 @@ template <typename Tfs> class cfftpass
     virtual bool needs_copy() const = 0;
     virtual void *exec(const type_index &ti, void *in, void *copy, void *buf,
       bool fwd, size_t nthreads=1) const = 0;
+    // a whole transform of scalar data from in to out (in==out is allowed),
+    // multiplied by fct, with N values of scratch space in buf; false if the
+    // pass cannot do it (the caller then copies in to out and runs exec()).
+    virtual bool exec_oop(const Tcs * /*in*/, Tcs * /*out*/, Tcs * /*buf*/,
+      Tfs /*fct*/, bool /*fwd*/, size_t /*nthreads*/) const
+      { return false; }
     // passes that can also work on data split into real and imaginary
     // planes (Tfs values, imaginary parts at in+N resp. out+N); the input or
     // the output may instead be interleaved complex numbers (iin, iout)
@@ -194,6 +200,9 @@ template <typename Tfs> class cfftpass
     virtual void exec_planar(const Tfs * /*in*/, Tfs * /*out*/, bool /*fwd*/,
       bool /*iin*/, bool /*iout*/) const
       { MR_fail("pass cannot work on planar data"); }
+    // true if a single transform of a contiguous line is faster than SIMD
+    // over several lines (general_nd then transforms such lines one by one)
+    virtual bool rowwise() const { return false; }
 
     static vector<size_t> factorize(size_t N)
       {
@@ -248,6 +257,15 @@ template <typename Tfs> class rfftpass
     virtual bool needs_copy() const = 0;
     virtual void *exec(const type_index &ti, void *in, void *copy, void *buf,
       bool fwd, size_t nthreads=1) const = 0;
+    // whole transforms of scalar data in numpy layout (N/2+1 complex values),
+    // out of place or in place, scaled by fct; conj: of the conjugate result
+    // resp. input. false if the pass cannot do it.
+    virtual bool exec_r2c(const Tfs * /*in*/, Cmplx<Tfs> * /*out*/, Tfs /*fct*/,
+      bool /*conj*/, size_t /*nthreads*/) const
+      { return false; }
+    virtual bool exec_c2r(const Cmplx<Tfs> * /*in*/, Tfs * /*out*/, Tfs /*fct*/,
+      bool /*conj*/, size_t /*nthreads*/) const
+      { return false; }
 
     static vector<size_t> factorize(size_t N)
       {
@@ -330,6 +348,7 @@ template<typename Tfs> class pocketfft_c
     size_t length() const { return N; }
     size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize()+4096/sizeof(Cmplx<Tfs>); }
     size_t footprint() const { return plan->footprint(); }
+    bool rowwise() const { return plan->rowwise(); }
     template<typename Tfd> DUCC0_NOINLINE Cmplx<Tfd> *exec(Cmplx<Tfd> *in, Cmplx<Tfd> *buf,
       Tfs fct, bool fwd, size_t nthreads=1) const
       {
@@ -346,6 +365,8 @@ template<typename Tfs> class pocketfft_c
       {
       static const auto tic = tidx<Cmplx<Tfd> *>();
       auto ch = buf+skew(in, buf);
+      if constexpr (is_same_v<Tfd,Tfs>)  // plans that work in place and apply fct themselves
+        if (plan->exec_oop(in, in, ch, fct, fwd, nthreads)) return;
       auto res = static_cast<Cmplx<Tfd> *>(plan->exec(tic,
         in, ch, ch+N*plan->needs_copy(), fwd, nthreads));
       if (res==in)
@@ -365,6 +386,22 @@ template<typename Tfs> class pocketfft_c
       {
       scratch_space<Cmplx<Tfd>> buf(bufsize());
       exec_copyback(in, buf.data(), fct, fwd, nthreads);
+      }
+    // out of place (in==out is allowed): plans that can read in and write out
+    // directly do so, the others copy in to out and transform there
+    template<typename Tfd> DUCC0_NOINLINE void exec_oop(const Cmplx<Tfd> *in, Cmplx<Tfd> *out,
+      Cmplx<Tfd> *buf, Tfs fct, bool fwd, size_t nthreads=1) const
+      {
+      if constexpr (is_same_v<Tfd,Tfs>)
+        if (plan->exec_oop(in, out, buf+skew(out, buf), fct, fwd, nthreads)) return;
+      if (in!=out) copy_n(in, N, out);
+      exec_copyback(out, buf, fct, fwd, nthreads);
+      }
+    template<typename Tfd> DUCC0_NOINLINE void exec_oop(const Cmplx<Tfd> *in, Cmplx<Tfd> *out,
+      Tfs fct, bool fwd, size_t nthreads=1) const
+      {
+      scratch_space<Cmplx<Tfd>> buf(bufsize());
+      exec_oop(in, out, buf.data(), fct, fwd, nthreads);
       }
   };
 
@@ -414,6 +451,33 @@ template<typename Tfs> class pocketfft_r
       {
       scratch_space<Tfd> buf(N*plan->needs_copy()+plan->bufsize());
       exec_copyback(in, buf.data(), fct, fwd, nthreads);
+      }
+    /* whole transforms in numpy layout (N/2+1 complex values), in place or out of
+       place; forward==false conjugates (as in r2c/c2r). If the plan cannot do it
+       (see rfftpass::exec_r2c/exec_c2r), via the halfcomplex transform and a
+       repacking pass, as in general_r2c_c2r. */
+    void exec_r2c(const Tfs *in, Cmplx<Tfs> *out, Tfs fct, bool forward, size_t nthreads=1) const
+      {
+      if (plan->exec_r2c(in, out, fct, !forward, nthreads)) return;
+      scratch_space<Tfs> buf(N+bufsize());
+      copy_n(in, N, buf.data());
+      auto res = exec(buf.data(), buf.data()+N, Tfs(1), true, nthreads);
+      const Tfs fi = forward ? fct : -fct;
+      out[0] = Cmplx<Tfs>(res[0]*fct, 0);
+      size_t i=1, ii=1;
+      for (; i+1<N; i+=2, ++ii) out[ii] = Cmplx<Tfs>(res[i]*fct, res[i+1]*fi);
+      if (i<N) out[ii] = Cmplx<Tfs>(res[i]*fct, 0);
+      }
+    void exec_c2r(const Cmplx<Tfs> *in, Tfs *out, Tfs fct, bool forward, size_t nthreads=1) const
+      {
+      if (plan->exec_c2r(in, out, fct, forward, nthreads)) return;
+      const Tfs fi = forward ? -fct : fct;
+      out[0] = in[0].r*fct;
+      size_t i=1, ii=1;  // in place, too: out[i], out[i+1] overlap in[ii-1].i, in[ii].r
+      for (; i+1<N; i+=2, ++ii) { out[i]=in[ii].r*fct; out[i+1]=in[ii].i*fi; }
+      if (i<N) out[i] = in[ii].r*fct;
+      scratch_space<Tfs> buf(bufsize());
+      exec_copyback(out, buf.data(), Tfs(1), false, nthreads);
       }
   };
 

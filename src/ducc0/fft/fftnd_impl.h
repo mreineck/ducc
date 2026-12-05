@@ -639,7 +639,7 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       constexpr auto vlen = fft1d_max_simdlen<T0>;
       constexpr size_t nmax = 64;
       const auto &tin(iax==0? in : out);
-      multi_iter<nmax> it(tin, out, axes[iax], sched.num_threads(), sched.thread_num());
+      multi_iter<64> it(tin, out, axes[iax], sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
 
       // n_simul: vector size
       // n_bunch: total size of bunch (multiple of n_simul)
@@ -693,121 +693,53 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
                 : n_simul*max<size_t>(1, cacheline/(sizeof(T)*n_simul));
         }
 
-      // Contiguous complex lines that have a SIMD single-transform plan (length a
-      // multiple of the SIMD width, >=128) are transformed in place one at a time:
-      // faster than SIMD over lines, which needs register transposes here.
-      constexpr size_t vl1 = fft1d_max_simdlen<T0>;
-      if (nostride && is_same_v<T,Cmplx<T0>> && (len%vl1==0) && (len>=max<size_t>(128,vl1*vl1)))
-        n_simul = n_bunch = 1;
+      // Contiguous complex lines whose plan prefers it (cfftpass::rowwise) are
+      // transformed in place one at a time: faster than SIMD over lines, which
+      // needs register transposes here.
+      if constexpr (is_same_v<T,Cmplx<T0>>)
+        if (nostride && vplan->rowwise())
+          n_simul = n_bunch = 1;
       bool inplace = (in.stride(axes[iax])==1) && (out.stride(axes[iax])==1) && (n_bunch==1);
       MR_assert(n_bunch<=nmax, "must not happen");
       TmpStorage<T,T0> storage(in.size()/len, len, max(plan->bufsize(),vplan->bufsize()), (n_bunch+vlen-1)/vlen, inplace);
 
-      // first, do all possible steps of size n_bunch, then n_simul
-      if (n_bunch>1)
+      // One bunch of n_bunch lines (at the widest usable width only), or one
+      // group of lv lines (lv=1: a single line). Widths above n_simul are
+      // skipped; narrower ones take the lines left over after the wider groups.
+      auto lines = [&](auto lvc) -> bool
+        {
+        constexpr size_t lv = decltype(lvc)::value;
+        if constexpr ((lv==0) || ((lv>1) && !simd_exists<T0,lv>)) return false;
+        else
+          {
+          if ((lv>n_simul) || (it.remaining()<lv)) return false;
+          using T2 = typename conditional_t<(lv>1), add_vec<T,lv>, type_identity<T>>::type;
+          TmpStorage2<T2,T,T0> storage2(storage);
+          const auto &lplan = (lv>1) ? *plan : *vplan;
+          if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
+            {
+            it.advance(n_bunch);
+            exec.exec_n(it, tin, out, storage2, lplan, fct, n_bunch/lv, nth1d);
+            }
+          else
+            {
+            it.advance(lv);
+            if constexpr (lv>1)
+              exec(it, tin, out, storage2, lplan, fct, nth1d);
+            else
+              exec(it, tin, out, storage2, lplan, fct, nth1d, inplace);
+            }
+          return true;
+          }
+        };
+      while (it.remaining()>0)
         {
 #ifndef DUCC0_NO_SIMD
-        if constexpr (vlen>1)
-          {
-          constexpr size_t lvlen = vlen;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
-        if constexpr ((vlen>2) && (simd_exists<T0,vlen/2>))
-          {
-          constexpr size_t lvlen = vlen/2;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
-        if constexpr ((vlen>4) && (simd_exists<T0,vlen/4>))
-          {
-          constexpr size_t lvlen = vlen/4;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
+        if (lines(integral_constant<size_t,vlen>())) continue;
+        if (lines(integral_constant<size_t,vlen/2>())) continue;
+        if (lines(integral_constant<size_t,vlen/4>())) continue;
 #endif
-        {
-        TmpStorage2<T,T,T0> storage2(storage);
-        while ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-          {
-          it.advance(n_bunch);
-          exec.exec_n(it, tin, out, storage2, *vplan, fct, n_bunch, nth1d);
-          }
-        }
-        }
-        {
-        TmpStorage2<T,T,T0> storage2(storage);
-        while (it.remaining()>0)
-          {
-          it.advance(1);
-          exec(it, tin, out, storage2, *vplan, fct, nth1d, inplace);
-          }
+        lines(integral_constant<size_t,1>());
         }
       };
     // passed by reference: the closure is too big for std::function's inline storage
@@ -829,6 +761,9 @@ struct ExecC2C
     if constexpr(is_same<Cmplx<T0>, T>::value)
       if (inplace)
         {
+        // copy, then in place: plan.exec_oop() was faster with one thread, but
+        // slower with several threads for rows from main memory, so it is used
+        // for single 1-D transforms only
         if (in.data()!=out.data())
           copy_input(it, in, out.data()+it.oofs(0));
         plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, forward, nthreads);
@@ -855,10 +790,7 @@ struct ExecC2C
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
     size_t nthreads) const
-    {
-    if (in!=out) copy_n(in, plan.length(), out);
-    plan.exec(out, fct, forward, nthreads);
-    }
+    { plan.exec_oop(in, out, fct, forward, nthreads); }
   };
 
 /* ExecC2C, with output k of every line multiplied by tw[k] afterwards (the
@@ -1104,6 +1036,12 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
   size_t nth1d = (in.ndim()==1) ? nthreads : 1;
   size_t len = r2c ? in.shape(axis) : out.shape(axis), lenc=len/2+1;
   auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1);
+  if ((in.ndim()==1) && (in.stride(0)==1) && (out.stride(0)==1))  // directly in numpy layout?
+    {
+    if constexpr (r2c) plan->exec_r2c(in.data(), out.data(), fct, forward, nthreads);
+    else plan->exec_c2r(in.data(), out.data(), fct, forward, nthreads);
+    return;
+    }
   auto work = [&](Scheduler &sched) {
     constexpr auto vlen = fft1d_max_simdlen<T>;
     constexpr size_t nmax = 64, cacheline = 64;
@@ -1135,19 +1073,17 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
         if constexpr (r2c)
           {
           if constexpr (lv==1)  // a single contiguous line: repack straight into the array
-            if (it.stride_out()==1) cbuf = &out.raw(it.oofs(0));
+            if ((nvec==1) && (it.stride_out()==1)) cbuf = &out.raw(it.oofs(0));
           copy_input(it, in, dbuf, nvec, dstr);
           for (size_t k=0; k<nvec; ++k)
             {
-            auto res = plan->exec(dbuf+k*dstr, tbuf, fct, true, nth1d);
+            auto res = plan->exec(dbuf+k*dstr, tbuf, T(1), true, nth1d);
             auto cb = cbuf+k*(dstr/2);
-            cb[0].Set(res[0], T2(0));
+            cb[0].Set(res[0]*fct, T2(0));
             size_t i=1, ii=1;
-            if (forward)
-              for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i], res[i+1]);
-            else
-              for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i], -res[i+1]);
-            if (i<len) cb[ii].Set(res[i], T2(0));
+            const T fi = forward ? fct : -fct;  // fct applied while repacking
+            for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i]*fct, res[i+1]*fi);
+            if (i<len) cb[ii].Set(res[i]*fct, T2(0));
             }
           copy_output(it, cbuf, out, nvec, dstr/2);
           }
@@ -1155,23 +1091,21 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
           {
           const Cmplx<T2> *cin = cbuf;  // a single contiguous line: repack straight from the array
           if constexpr (lv==1)
-            if (it.stride_in()==1) cin = &in.raw(it.iofs(0));
+            if ((nvec==1) && (it.stride_in()==1)) cin = &in.raw(it.iofs(0));
           if (cin==cbuf) copy_input(it, in, cbuf, nvec, dstr/2);
           for (size_t k=0; k<nvec; ++k)
             {
             auto cb = cin+k*(dstr/2);
             auto db = dbuf+k*dstr;
-            db[0] = cb[0].r;
+            db[0] = cb[0].r*fct;
             size_t i=1, ii=1;
-            if (forward)
-              for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r; db[i+1]=-cb[ii].i; }
-            else
-              for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r; db[i+1]=cb[ii].i; }
-            if (i<len) db[i] = cb[ii].r;
+            const T fi = forward ? -fct : fct;  // fct applied while repacking
+            for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r*fct; db[i+1]=cb[ii].i*fi; }
+            if (i<len) db[i] = cb[ii].r*fct;
             if (nvec==1)  // copy the result out from wherever the plan left it
-              dbuf = plan->exec(db, tbuf, fct, false, nth1d);
+              dbuf = plan->exec(db, tbuf, T(1), false, nth1d);
             else
-              plan->exec_copyback(db, tbuf, fct, false, nth1d);
+              plan->exec_copyback(db, tbuf, T(1), false, nth1d);
             }
           copy_output(it, dbuf, out, nvec, dstr);
           }
