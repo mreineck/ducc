@@ -64,6 +64,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <vector>
 #include <complex>
 #include <algorithm>
+#include <mutex>
 #include "ducc0/infra/useful_macros.h"
 #include "ducc0/infra/error_handling.h"
 #include "ducc0/infra/threading.h"
@@ -189,7 +190,11 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false)
   static array<entry, nmax> cache{{{0,0,nullptr}}};
   static array<size_t, nmax> last_access{{0}};
   static size_t access_counter = 0;
-  static Mutex mut;
+  // CAUTION: we have to use "real" mutexes/lock_guards here to safeguard
+  // against concurrent calls from the outside world.
+  // Ducc's own LockGuard/Mutex classes may be no-ops if the code
+  // is compiled with DUCC0_NO_LOWLEVEL_THREADING.
+  static std::mutex mut;
 
   auto find_in_cache = [&]() -> shared_ptr<T>
     {
@@ -211,7 +216,7 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false)
     };
 
   {
-  LockGuard lock(mut);
+  std::lock_guard<std::mutex> lock(mut);
 
   auto p = find_in_cache();
   if (p) return p;
@@ -223,7 +228,7 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false)
   if (plan->footprint() > budget)
     return plan;
   {
-  LockGuard lock(mut);
+  std::lock_guard<std::mutex> lock(mut);
 
   auto p = find_in_cache();
   if (p) return p;
@@ -505,7 +510,7 @@ template <DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(c
         {
         array<Tsimd,vlen> v;
         for (size_t j1=0; j1<vlen; ++j1) v[j1] = loadu<Tsimd>(ptr+it.iofs(j0*vlen+j1,i));
-        transpose(v);
+        DUCC0_NAMESPACE::transpose(v);
         for (size_t k=0; k<vlen; ++k) dst[j0*vstr+i+k] = v[k];
         }
   for (; i<len; ++i)
@@ -579,7 +584,7 @@ template<DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(c
         {
         array<Tsimd,vlen> v;
         for (size_t k=0; k<vlen; ++k) v[k] = src[j0*vstr+i+k];
-        transpose(v);
+        DUCC0_NAMESPACE::transpose(v);
         for (size_t j1=0; j1<vlen; ++j1) storeu(v[j1], ptr+it.oofs(j0*vlen+j1,i));
         }
   for (; i<len; ++i)
