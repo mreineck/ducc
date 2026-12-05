@@ -617,6 +617,37 @@ template <typename T, size_t vlen> struct add_vec<Cmplx<T>, vlen>
   { using type = Cmplx<typename simd_select<T, vlen>::type>; };
 template <typename T, size_t vlen> using add_vec_t = typename add_vec<T, vlen>::type;
 
+template<typename Tin, typename Tout> bool critical_stride(const cfmav<Tin> &in,
+  const vfmav<Tout> &out, size_t axis)
+  {
+  return (((in.stride(axis)*sizeof(Tin))&4095)==0)
+      || (((out.stride(axis)*sizeof(Tout))&4095)==0);
+  }
+
+/* How many lines (of len elements of elbytes bytes) along axis to gather at
+   once: a multiple of the SIMD width n_simul, for lines that fit into L2.
+   Lines at a critical stride: as many as fill a tile (at least 16); other
+   strided lines with 16-byte vectors and a large L1 (Apple M): at least a
+   cache line per row (else a group reads only a quarter of it, and the next
+   group reads it again). Larger bunches were slower otherwise (Ryzen 7840U,
+   f64 axis-0 FHT: up to 1.3x with AVX2, 1.2x with SSE2). */
+template<typename T0, typename Tin, typename Tout> size_t lines_per_bunch(const cfmav<Tin> &in,
+  const vfmav<Tout> &out, size_t axis, size_t len, size_t elbytes, size_t n_simul,
+  bool multithreaded)
+  {
+  constexpr size_t nmax=64, cacheline=64;
+  if (critical_stride(in, out, axis))
+    {
+    bool same = static_cast<const void *>(in.data())==static_cast<const void *>(out.data());
+    size_t arraybytes = sizeof(Tin)*in.size() + (same ? 0 : sizeof(Tout)*out.size());
+    size_t tile = critstride_tile(elbytes*len, multithreaded, arraybytes);
+    return max<size_t>(16, min(nmax, tile/(elbytes*len)))/n_simul*n_simul;
+    }
+  bool nostride = (in.stride(axis)==1) && (out.stride(axis)==1);
+  return (nostride || (sizeof(T0)*fft1d_max_simdlen<T0>>16) || !large_l1()) ? n_simul
+    : n_simul*max<size_t>(1, cacheline/(elbytes*n_simul));
+  }
+
 /* Walks the lines of it in groups: a bunch of n_bunch lines (as long as
    that many are left) or a group of lv lines, at the widest width
    lv<=n_simul for which enough lines are left; single lines last. So the
@@ -714,8 +745,7 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       // n_bunch: total size of bunch (multiple of n_simul)
       size_t n_simul=1, n_bunch=1;
       // decided by the array that is read: from the second axis on, that is out
-      bool critstride = (((tin.stride(axes[iax])*sizeof(T))&4095)==0)
-                     || (((out.stride(axes[iax])*sizeof(T))&4095)==0);
+      bool critstride = critical_stride(tin, out, axes[iax]);
       bool nostride = (tin.stride(axes[iax])==1) && (out.stride(axes[iax])==1);
 
       const size_t l2cache=cache_info().l2;
@@ -751,16 +781,7 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
           }
         else
           n_simul = vlen;
-        // lines at a critical stride: as many as fill a tile (at least 16); other
-        // strided lines with 16-byte vectors and a large L1 (Apple M): at least a
-        // cache line per row (else a group reads only a quarter of it, and the
-        // next group reads it again). Larger bunches were slower otherwise (Ryzen
-        // 7840U, f64 axis-0 FHT: up to 1.3x with AVX2, 1.2x with SSE2).
-        size_t arraybytes = sizeof(T)*in.size()*((tin.data()==out.data()) ? 1 : 2);
-        size_t tile = critstride_tile(sizeof(T)*len, sched.num_threads()>1, arraybytes);
-        n_bunch = critstride ? max<size_t>(16, min(nmax, tile/(sizeof(T)*len)))/n_simul*n_simul
-                : (nostride || (sizeof(T0)*vlen>16) || !large_l1()) ? n_simul
-                : n_simul*max<size_t>(1, cacheline/(sizeof(T)*n_simul));
+        n_bunch = lines_per_bunch<T0>(tin, out, axes[iax], len, sizeof(T), n_simul, sched.num_threads()>1);
         }
 
       // Contiguous complex lines whose plan prefers it (cfftpass::rowwise) are
@@ -926,18 +947,10 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
     }
   auto work = [&](Scheduler &sched) {
     constexpr auto vlen = fft1d_max_simdlen<T>;
-    constexpr size_t nmax = 64, cacheline = 64;
     size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
-    bool critstride = (((in.stride(axis)*sizeof(Tin))&4095)==0)
-                   || (((out.stride(axis)*sizeof(Tout))&4095)==0);
-    bool nostride = (in.stride(axis)==1) && (out.stride(axis)==1);
-    size_t arraybytes = sizeof(Tin)*in.size() + sizeof(Tout)*out.size();
-    size_t tile = critstride_tile(sizeof(T)*len, sched.num_threads()>1, arraybytes);
-    size_t n_bunch = critstride ? max<size_t>(16, min(nmax, tile/(sizeof(T)*len)))/vlen*vlen
-                   : (nostride || (sizeof(T)*vlen>16) || !large_l1()) ? vlen  // see general_nd
-                   : vlen*max<size_t>(1, cacheline/(sizeof(T)*vlen));
+    size_t n_bunch = lines_per_bunch<T>(in, out, axis, len, sizeof(T), vlen, sched.num_threads()>1);
     TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, plan->bufsize(), (n_bunch+vlen-1)/vlen, false);
-    multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
+    multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());
     walk_lines(it, storage, vlen, n_bunch, [&](auto &st, size_t nvec)
       {
       using T2 = typename decay_t<decltype(st)>::datatype;
