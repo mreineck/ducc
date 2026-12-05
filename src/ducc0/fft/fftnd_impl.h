@@ -1146,15 +1146,13 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
           copy_input(it, in, dbuf, nvec, dstr);
           for (size_t k=0; k<nvec; ++k)
             {
-            auto res = plan->exec(dbuf+k*dstr, tbuf, fct, true, nth1d);
+            auto res = plan->exec(dbuf+k*dstr, tbuf, T(1), true, nth1d);
             auto cb = cbuf+k*(dstr/2);
-            cb[0].Set(res[0], T2(0));
+            cb[0].Set(res[0]*fct, T2(0));
             size_t i=1, ii=1;
-            if (forward)
-              for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i], res[i+1]);
-            else
-              for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i], -res[i+1]);
-            if (i<len) cb[ii].Set(res[i], T2(0));
+            const T fi = forward ? fct : -fct;  // fct applied while repacking
+            for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i]*fct, res[i+1]*fi);
+            if (i<len) cb[ii].Set(res[i]*fct, T2(0));
             }
           copy_output(it, cbuf, out, nvec, dstr/2);
           }
@@ -1168,17 +1166,15 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
             {
             auto cb = cin+k*(dstr/2);
             auto db = dbuf+k*dstr;
-            db[0] = cb[0].r;
+            db[0] = cb[0].r*fct;
             size_t i=1, ii=1;
-            if (forward)
-              for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r; db[i+1]=-cb[ii].i; }
-            else
-              for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r; db[i+1]=cb[ii].i; }
-            if (i<len) db[i] = cb[ii].r;
+            const T fi = forward ? -fct : fct;  // fct applied while repacking
+            for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r*fct; db[i+1]=cb[ii].i*fi; }
+            if (i<len) db[i] = cb[ii].r*fct;
             if (nvec==1)  // copy the result out from wherever the plan left it
-              dbuf = plan->exec(db, tbuf, fct, false, nth1d);
+              dbuf = plan->exec(db, tbuf, T(1), false, nth1d);
             else
-              plan->exec_copyback(db, tbuf, fct, false, nth1d);
+              plan->exec_copyback(db, tbuf, T(1), false, nth1d);
             }
           copy_output(it, dbuf, out, nvec, dstr);
           }

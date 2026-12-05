@@ -666,12 +666,14 @@ template <size_t R0, typename Tfs> class cfftpR: public cfftpass_impl<cfftpR<R0,
     virtual bool needs_copy() const { return true; }
     virtual size_t footprint() const { return w.size()*sizeof(Tfs)+cs.size()*sizeof(Tcs); }
     virtual bool planar() const { return true; }
-    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs * /*buf*/, bool fwd, size_t /*nthreads*/) const
+    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs * /*buf*/, Tfs fct, bool fwd, size_t /*nthreads*/) const
       {
       if ((in==out) || (l1*ido!=1)) return false;
       auto pin = reinterpret_cast<const Tfs *>(in);
       auto pout = reinterpret_cast<Tfs *>(out);
       fwd ? exec_planar_<true,true,true>(pin,pout) : exec_planar_<false,true,true>(pin,pout);
+      if (fct!=Tfs(1))
+        for (size_t i=0; i<rdx(); ++i) out[i]*=fct;
       return true;
       }
     virtual void exec_planar(const Tfs *in, Tfs *out, bool fwd, bool iin, bool iout) const
@@ -701,7 +703,7 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
     size_t bufsz;
 
     // src and dst may be the same array
-    template<bool fwd> void exec_(const Tcs *src, Tcs *dst, Tcs *sbuf, size_t nthreads) const
+    template<bool fwd> void exec_(const Tcs *src, Tcs *dst, Tcs *sbuf, Tfs fct, size_t nthreads) const
       {
       auto xbuf = reinterpret_cast<uintptr_t>(sbuf);
       xbuf = (xbuf+alignof(Tcv)-1) & ~uintptr_t(alignof(Tcv)-1);
@@ -722,6 +724,8 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
         static_for<vlen>([&](auto t) DUCC0_LAMBDA_INLINE{ x[t] = res[b+t].template special_mul<fwd>(tw[b+t]); });
         transpose(x);
         dft<vlen,fwd,Tfs>(x);
+        if (fct!=Tfs(1))
+          static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ x[k2] *= fct; });
         static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ vstore(x[k2], dst+b+M*k2); });
         };
       size_t b=0;
@@ -755,12 +759,12 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
       MR_assert(ti==tics, "bad input type");
       auto in1 = static_cast<Tcs *>(in);
       auto buf1 = static_cast<Tcs *>(buf);
-      fwd ? exec_<true>(in1, in1, buf1, nthreads) : exec_<false>(in1, in1, buf1, nthreads);
+      fwd ? exec_<true>(in1, in1, buf1, Tfs(1), nthreads) : exec_<false>(in1, in1, buf1, Tfs(1), nthreads);
       return in1;
       }
-    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, bool fwd, size_t nthreads) const
+    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, Tfs fct, bool fwd, size_t nthreads) const
       {
-      fwd ? exec_<true>(in, out, buf, nthreads) : exec_<false>(in, out, buf, nthreads);
+      fwd ? exec_<true>(in, out, buf, fct, nthreads) : exec_<false>(in, out, buf, fct, nthreads);
       return true;
       }
   };
@@ -1464,7 +1468,7 @@ MR_fail("must not get here");
     // planar passes: the first reads in, the last writes out, and the ones in
     // between alternate between buf and out, so that the one before the last
     // writes buf
-    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, bool fwd, size_t /*nthreads*/) const
+    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, Tfs fct, bool fwd, size_t /*nthreads*/) const
       {
       const size_t np = passes.size();
       if ((!planar) || (in==out) || (l1*ido!=1) || (np<2)) return false;
@@ -1475,6 +1479,8 @@ MR_fail("must not get here");
         passes[n]->exec_planar(pin, pout, fwd, n==0, n+1==np);
         pin = pout;
         }
+      if (fct!=Tfs(1))
+        for (size_t i=0; i<ip; ++i) out[i]*=fct;
       return true;
       }
 
@@ -2130,7 +2136,7 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
       {
       const size_t M = N/2;
       auto ch = sbuf+skew(b, sbuf);
-      if (pass->exec_oop(a, b, ch, fwd, nthreads)) return;
+      if (pass->exec_oop(a, b, ch, Tfs(1), fwd, nthreads)) return;
       if (a!=b) copy_n(a, M, b);
       static const auto tics = tidx<Tcs *>();
       auto res = static_cast<Tcs *>(pass->exec(tics, b, ch, ch+M*pass->needs_copy(), fwd, nthreads));

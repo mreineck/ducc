@@ -188,10 +188,10 @@ template <typename Tfs> class cfftpass
     virtual void *exec(const type_index &ti, void *in, void *copy, void *buf,
       bool fwd, size_t nthreads=1) const = 0;
     // a whole transform of scalar data from in to out (in==out is allowed),
-    // with N values of scratch space in buf; false if the pass cannot do it
-    // (the caller then copies in to out and runs exec()).
+    // multiplied by fct, with N values of scratch space in buf; false if the
+    // pass cannot do it (the caller then copies in to out and runs exec()).
     virtual bool exec_oop(const Tcs * /*in*/, Tcs * /*out*/, Tcs * /*buf*/,
-      bool /*fwd*/, size_t /*nthreads*/) const
+      Tfs /*fct*/, bool /*fwd*/, size_t /*nthreads*/) const
       { return false; }
     // passes that can also work on data split into real and imaginary
     // planes (Tfs values, imaginary parts at in+N resp. out+N); the input or
@@ -361,6 +361,8 @@ template<typename Tfs> class pocketfft_c
       {
       static const auto tic = tidx<Cmplx<Tfd> *>();
       auto ch = buf+skew(in, buf);
+      if constexpr (is_same_v<Tfd,Tfs>)  // plans that work in place and apply fct themselves
+        if (plan->exec_oop(in, in, ch, fct, fwd, nthreads)) return;
       auto res = static_cast<Cmplx<Tfd> *>(plan->exec(tic,
         in, ch, ch+N*plan->needs_copy(), fwd, nthreads));
       if (res==in)
@@ -387,12 +389,7 @@ template<typename Tfs> class pocketfft_c
       Cmplx<Tfd> *buf, Tfs fct, bool fwd, size_t nthreads=1) const
       {
       if constexpr (is_same_v<Tfd,Tfs>)
-        if (plan->exec_oop(in, out, buf+skew(out, buf), fwd, nthreads))
-          {
-          if (fct!=Tfs(1))
-            for (size_t i=0; i<N; ++i) out[i]*=fct;
-          return;
-          }
+        if (plan->exec_oop(in, out, buf+skew(out, buf), fct, fwd, nthreads)) return;
       if (in!=out) copy_n(in, N, out);
       exec_copyback(out, buf, fct, fwd, nthreads);
       }
