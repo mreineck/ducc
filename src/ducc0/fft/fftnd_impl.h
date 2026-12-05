@@ -415,9 +415,10 @@ template<typename T, typename T0> class TmpStorage
     TmpStorage(size_t n_trafo, size_t bufsize_data, size_t bufsize_trafo,
                size_t n_simultaneous, bool inplace)
       {
-      if (inplace)
+      if (inplace)  // no data buffer
         {
         d.realloc(bufsize_trafo);
+        dofs = dstride = 0;
         return;
         }
       constexpr auto vlen = fft1d_max_simdlen<T0>;
@@ -616,6 +617,31 @@ template <typename T, size_t vlen> struct add_vec<Cmplx<T>, vlen>
   { using type = Cmplx<typename simd_select<T, vlen>::type>; };
 template <typename T, size_t vlen> using add_vec_t = typename add_vec<T, vlen>::type;
 
+/* Gathers the nvec groups of lines that it has just advanced over into the
+   buffers of st, transforms them with exec, and scatters them back; nvec==1
+   from wherever the plan left the result. inplace: a single contiguous line,
+   transformed in the output array. */
+template<typename Titer, typename T, typename T2, typename T0, typename Tplan, typename Exec>
+DUCC0_NOINLINE void exec_lines(const Titer &it, const cfmav<T> &in, const vfmav<T> &out,
+  TmpStorage2<T2,T,T0> &st, const Tplan &plan, const Exec &exec, T0 fct, size_t nvec,
+  bool inplace, size_t nthreads)
+  {
+  if constexpr (is_same_v<T2,T>)
+    if (inplace)
+      {
+      T *buf = &out.raw(it.oofs(0));
+      if (in.data()!=out.data()) copy_input(it, in, buf, 1, 0);
+      exec(plan, buf, st.transformBuf(), fct, true, nthreads);
+      return;
+      }
+  T2 *buf = st.dataBuf(), *res = buf;
+  size_t dstr = st.data_stride();
+  copy_input(it, in, buf, nvec, dstr);
+  for (size_t k=0; k<nvec; ++k)
+    res = exec(plan, buf+k*dstr, st.transformBuf(), fct, nvec>1, nthreads);
+  copy_output(it, (nvec>1) ? buf : res, out, nvec, dstr);
+  }
+
 template<typename Tplan, typename T, typename T0, typename Exec>
 DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
   const shape_t &axes, T0 fct, size_t nthreads, const Exec &exec,
@@ -719,20 +745,17 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
           {
           if ((lv>n_simul) || (it.remaining()<lv)) return false;
           using T2 = typename conditional_t<(lv>1), add_vec<T,lv>, type_identity<T>>::type;
-          TmpStorage2<T2,T,T0> storage2(storage);
+          TmpStorage2<T2,T,T0> st(storage);
           const auto &lplan = (lv>1) ? *plan : *vplan;
           if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
             {
             it.advance(n_bunch);
-            exec.exec_n(it, tin, out, storage2, lplan, fct, n_bunch/lv, nth1d);
+            exec_lines(it, tin, out, st, lplan, exec, fct, n_bunch/lv, false, nth1d);
             }
           else
             {
             it.advance(lv);
-            if constexpr (lv>1)
-              exec(it, tin, out, storage2, lplan, fct, nth1d);
-            else
-              exec(it, tin, out, storage2, lplan, fct, nth1d, inplace);
+            exec_lines(it, tin, out, st, lplan, exec, fct, 1, inplace, nth1d);
             }
           return true;
           }
@@ -753,45 +776,27 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
     }
   }
 
+/* Transforms one line, or one SIMD group of lines, at buf (scratch space tmp)
+   with the plan's own arguments args: plan.exec, the result is at the
+   returned pointer (buf or in tmp), or, if copyback, plan.exec_copyback, the
+   result is at buf. */
+template<typename Tplan, typename T, typename T0, typename... Args> DUCC0_ALWAYS_INLINE T *exec_line(
+  const Tplan &plan, T *buf, T *tmp, T0 fct, bool copyback, size_t nthreads, Args... args)
+  {
+  if (!copyback) return plan.exec(buf, tmp, fct, args..., nthreads);
+  plan.exec_copyback(buf, tmp, fct, args..., nthreads);
+  return buf;
+  }
+
+/* The transforms of general_nd: operator() transforms a line (see exec_line),
+   exec_simple a single contiguous 1-D array. */
 struct ExecC2C
   {
   bool forward;
 
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<Cmplx<T0>> &in,
-    const vfmav<Cmplx<T0>> &out, Tstorage &storage, const pocketfft_c<T0> &plan, T0 fct,
-    size_t nthreads, bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<Cmplx<T0>, T>::value)
-      if (inplace)
-        {
-        // copy, then in place: plan.exec_oop() was faster with one thread, but
-        // slower with several threads for rows from main memory, so it is used
-        // for single 1-D transforms only
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, forward, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, forward, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<Cmplx<T0>> &in,
-    const vfmav<Cmplx<T0>> &out, Tstorage &storage, const pocketfft_c<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, forward, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T> T *operator()(const pocketfft_c<T0> &plan, T *buf, T *tmp,
+    T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, forward); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
     size_t nthreads) const
@@ -813,33 +818,12 @@ struct ExecC2CTw
     else
       for (size_t k=0; k<n; ++k) p[k] = p[k].template special_mul<false>(w[k]);
     }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<Cmplx<T0>> &in,
-    const vfmav<Cmplx<T0>> &out, Tstorage &storage, const pocketfft_c<T0> &plan, T0 fct,
-    size_t nthreads, bool /*inplace*/=false) const
+  template <typename T0, typename T> T *operator()(const pocketfft_c<T0> &plan, T *buf, T *tmp,
+    T0 fct, bool copyback, size_t nthreads) const
     {
-    using T = typename Tstorage::datatype;
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, forward, nthreads);
-    twiddle<T0>(res, it.length_out());
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<Cmplx<T0>> &in,
-    const vfmav<Cmplx<T0>> &out, Tstorage &storage, const pocketfft_c<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      {
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, forward, nthreads);
-      twiddle<T0>(buf2+i*dstr, it.length_out());
-      }
-    copy_output(it, buf2, out, nvec, dstr);
+    auto res = exec_line(plan, buf, tmp, fct, copyback, nthreads, forward);
+    twiddle<T0>(res, plan.length());
+    return res;
     }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
@@ -853,38 +837,9 @@ struct ExecC2CTw
 
 struct [[maybe_unused]] ExecHartley
   {
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<T0> &in, const vfmav<T0> &out,
-    Tstorage &storage, const pocketfft_hartley<T0> &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const pocketfft_hartley<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T> T *operator()(const pocketfft_hartley<T0> &plan, T *buf,
+    T *tmp, T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const pocketfft_hartley<T0> &plan, T0 fct,
     size_t nthreads) const
@@ -896,38 +851,9 @@ struct [[maybe_unused]] ExecHartley
 
 struct [[maybe_unused]] ExecFHT
   {
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<T0> &in, const vfmav<T0> &out,
-    Tstorage &storage, const pocketfft_fht<T0> &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const pocketfft_fht<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T> T *operator()(const pocketfft_fht<T0> &plan, T *buf,
+    T *tmp, T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const pocketfft_fht<T0> &plan, T0 fct,
     size_t nthreads) const
@@ -941,38 +867,9 @@ struct [[maybe_unused]] ExecFFTW
   {
   bool forward;
 
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<T0> &in, const vfmav<T0> &out,
-    Tstorage &storage, const pocketfft_fftw<T0> &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, forward, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, forward, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const pocketfft_fftw<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, forward, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T> T *operator()(const pocketfft_fftw<T0> &plan, T *buf,
+    T *tmp, T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, forward); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const pocketfft_fftw<T0> &plan, T0 fct,
     size_t nthreads) const
@@ -988,38 +885,9 @@ struct ExecDcst
   int type;
   bool cosine;
 
-  template <typename T0, typename Tstorage, typename Tplan, typename Titer>
-  DUCC0_NOINLINE void operator() (const Titer &it, const cfmav<T0> &in,
-    const vfmav <T0> &out, Tstorage &storage, const Tplan &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, ortho, type, cosine, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, ortho, type, cosine, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Tplan, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const Tplan &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, ortho, type, cosine, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T, typename Tplan> T *operator()(const Tplan &plan, T *buf,
+    T *tmp, T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, ortho, type, cosine); }
   template <typename T0, typename Tplan> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const Tplan &plan, T0 fct,
     size_t nthreads) const
@@ -1142,59 +1010,17 @@ struct ExecR2R
   {
   bool r2c, forward;
 
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<T0> &in, const vfmav<T0> &out, Tstorage &storage,
-    const pocketfft_r<T0> &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
+  template <typename T0, typename T> T *operator()(const pocketfft_r<T0> &plan, T *buf, T *tmp,
+    T0 fct, bool copyback, size_t nthreads) const
     {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        T *buf1=storage.transformBuf(), *buf2=out.data()+it.oofs(0);
-        if (in.data()!=buf2)
-          copy_input(it, in, buf2);
-        if ((!r2c) && forward)
-          for (size_t i=2; i<it.length_out(); i+=2)
-            buf2[i] = -buf2[i];
-        plan.exec_copyback(buf2, buf1, fct, r2c, nthreads);
-        if (r2c && (!forward))
-          for (size_t i=2; i<it.length_out(); i+=2)
-            buf2[i] = -buf2[i];
-        return;
-        }
-
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
     if ((!r2c) && forward)
-      for (size_t i=2; i<it.length_out(); i+=2)
-        buf2[i] = -buf2[i];
-    auto res = plan.exec(buf2, buf1, fct, r2c, nthreads);
+      for (size_t i=2; i<plan.length(); i+=2)
+        buf[i] = -buf[i];
+    auto res = exec_line(plan, buf, tmp, fct, copyback, nthreads, r2c);
     if (r2c && (!forward))
-      for (size_t i=2; i<it.length_out(); i+=2)
+      for (size_t i=2; i<plan.length(); i+=2)
         res[i] = -res[i];
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const pocketfft_r<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    if ((!r2c) && forward)
-      for (size_t k=0; k<nvec; ++k)
-        for (size_t i=2; i<it.length_out(); i+=2)
-          buf2[i+k*dstr] = -buf2[i+k*dstr];
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, r2c, nthreads);
-    if (r2c && (!forward))
-      for (size_t k=0; k<nvec; ++k)
-        for (size_t i=2; i<it.length_out(); i+=2)
-          buf2[i+k*dstr] = -buf2[i+k*dstr];
-    copy_output(it, buf2, out, nvec, dstr);
+    return res;
     }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const pocketfft_r<T0> &plan, T0 fct,
