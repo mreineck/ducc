@@ -829,6 +829,9 @@ struct ExecC2C
     if constexpr(is_same<Cmplx<T0>, T>::value)
       if (inplace)
         {
+        // copy, then in place: plan.exec_oop() was faster with one thread, but
+        // slower with several threads for rows from main memory, so it is used
+        // for single 1-D transforms only
         if (in.data()!=out.data())
           copy_input(it, in, out.data()+it.oofs(0));
         plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, forward, nthreads);
@@ -855,10 +858,7 @@ struct ExecC2C
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
     size_t nthreads) const
-    {
-    if (in!=out) copy_n(in, plan.length(), out);
-    plan.exec(out, fct, forward, nthreads);
-    }
+    { plan.exec_oop(in, out, fct, forward, nthreads); }
   };
 
 /* ExecC2C, with output k of every line multiplied by tw[k] afterwards (the

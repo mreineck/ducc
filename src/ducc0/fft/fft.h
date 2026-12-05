@@ -187,6 +187,12 @@ template <typename Tfs> class cfftpass
     virtual bool needs_copy() const = 0;
     virtual void *exec(const type_index &ti, void *in, void *copy, void *buf,
       bool fwd, size_t nthreads=1) const = 0;
+    // a whole transform of scalar data from in to out (in==out is allowed),
+    // with N values of scratch space in buf; false if the pass cannot do it
+    // (the caller then copies in to out and runs exec()).
+    virtual bool exec_oop(const Tcs * /*in*/, Tcs * /*out*/, Tcs * /*buf*/,
+      bool /*fwd*/, size_t /*nthreads*/) const
+      { return false; }
     // passes that can also work on data split into real and imaginary
     // planes (Tfs values, imaginary parts at in+N resp. out+N); the input or
     // the output may instead be interleaved complex numbers (iin, iout)
@@ -365,6 +371,27 @@ template<typename Tfs> class pocketfft_c
       {
       scratch_space<Cmplx<Tfd>> buf(bufsize());
       exec_copyback(in, buf.data(), fct, fwd, nthreads);
+      }
+    // out of place (in==out is allowed): plans that can read in and write out
+    // directly do so, the others copy in to out and transform there
+    template<typename Tfd> DUCC0_NOINLINE void exec_oop(const Cmplx<Tfd> *in, Cmplx<Tfd> *out,
+      Cmplx<Tfd> *buf, Tfs fct, bool fwd, size_t nthreads=1) const
+      {
+      if constexpr (is_same_v<Tfd,Tfs>)
+        if (plan->exec_oop(in, out, buf+skew(out, buf), fwd, nthreads))
+          {
+          if (fct!=Tfs(1))
+            for (size_t i=0; i<N; ++i) out[i]*=fct;
+          return;
+          }
+      if (in!=out) copy_n(in, N, out);
+      exec_copyback(out, buf, fct, fwd, nthreads);
+      }
+    template<typename Tfd> DUCC0_NOINLINE void exec_oop(const Cmplx<Tfd> *in, Cmplx<Tfd> *out,
+      Tfs fct, bool fwd, size_t nthreads=1) const
+      {
+      scratch_space<Cmplx<Tfd>> buf(bufsize());
+      exec_oop(in, out, buf.data(), fct, fwd, nthreads);
       }
   };
 

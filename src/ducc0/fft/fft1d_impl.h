@@ -666,6 +666,14 @@ template <size_t R0, typename Tfs> class cfftpR: public cfftpass_impl<cfftpR<R0,
     virtual bool needs_copy() const { return true; }
     virtual size_t footprint() const { return w.size()*sizeof(Tfs)+cs.size()*sizeof(Tcs); }
     virtual bool planar() const { return true; }
+    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs * /*buf*/, bool fwd, size_t /*nthreads*/) const
+      {
+      if ((in==out) || (l1*ido!=1)) return false;
+      auto pin = reinterpret_cast<const Tfs *>(in);
+      auto pout = reinterpret_cast<Tfs *>(out);
+      fwd ? exec_planar_<true,true,true>(pin,pout) : exec_planar_<false,true,true>(pin,pout);
+      return true;
+      }
     virtual void exec_planar(const Tfs *in, Tfs *out, bool fwd, bool iin, bool iout) const
       {
       MR_assert(!(iin&&iout), "cannot convert input and output in one pass");
@@ -692,17 +700,20 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
     aligned_array<Tcv> tw;  // lane l of tw[k] holds w_N^(l*k)
     size_t bufsz;
 
-    template<bool fwd> Tcs *exec_(Tcs *cc, Tcs * /*ch*/, Tcs *sbuf, size_t nthreads) const
+    // src and dst may be the same array
+    template<bool fwd> void exec_(const Tcs *src, Tcs *dst, Tcs *sbuf, size_t nthreads) const
       {
       auto xbuf = reinterpret_cast<uintptr_t>(sbuf);
       xbuf = (xbuf+alignof(Tcv)-1) & ~uintptr_t(alignof(Tcv)-1);
       Tcv *cc2 = reinterpret_cast<Tcv *>(xbuf);
-      cc2 += skew(cc, cc2);
+      cc2 += skew(src, cc2);
       Tcv *ch2 = cc2+M;
       ch2 += skew(cc2, ch2);
       Tcv *buf2 = ch2+M;
+      // a separate sweep: reading src in the first pass instead (8 streams for
+      // radix 8) was up to 1.3x slower for rows from main memory (Ryzen 7840U)
       for (size_t i=0; i<M; ++i)
-        cc2[i] = vload<Tfv>(cc+vlen*i);
+        cc2[i] = vload<Tfv>(src+vlen*i);
       static const auto ticv = tidx<Tcv *>();
       auto res = static_cast<Tcv *>(mpass->exec(ticv, cc2, ch2, buf2, fwd, nthreads));
       auto block = [&](size_t b)
@@ -711,12 +722,11 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
         static_for<vlen>([&](auto t) DUCC0_LAMBDA_INLINE{ x[t] = res[b+t].template special_mul<fwd>(tw[b+t]); });
         transpose(x);
         dft<vlen,fwd,Tfs>(x);
-        static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ vstore(x[k2], cc+b+M*k2); });
+        static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ vstore(x[k2], dst+b+M*k2); });
         };
       size_t b=0;
       for (; b+vlen<=M; b+=vlen) block(b);
       if (b<M) block(M-vlen);  // recompute an overlapping last block
-      return cc;
       }
 
   public:
@@ -738,16 +748,20 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
     virtual bool needs_copy() const { return false; }
     virtual size_t footprint() const
       { return tw.size()*sizeof(Tcv)+mpass->footprint(); }
-    virtual void *exec(const type_index &ti, void *in, void *copy, void *buf,
+    virtual void *exec(const type_index &ti, void *in, void * /*copy*/, void *buf,
       bool fwd, size_t nthreads=1) const
       {
       static const auto tics = tidx<Tcs *>();
       MR_assert(ti==tics, "bad input type");
       auto in1 = static_cast<Tcs *>(in);
-      auto copy1 = static_cast<Tcs *>(copy);
       auto buf1 = static_cast<Tcs *>(buf);
-      return fwd ? exec_<true>(in1, copy1, buf1, nthreads)
-                 : exec_<false>(in1, copy1, buf1, nthreads);
+      fwd ? exec_<true>(in1, in1, buf1, nthreads) : exec_<false>(in1, in1, buf1, nthreads);
+      return in1;
+      }
+    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, bool fwd, size_t nthreads) const
+      {
+      fwd ? exec_<true>(in, out, buf, nthreads) : exec_<false>(in, out, buf, nthreads);
+      return true;
       }
   };
 
@@ -1446,6 +1460,22 @@ MR_fail("must not get here");
       size_t res = myroots->footprint();
       for (const auto &p: passes) res += p->footprint();
       return res;
+      }
+    // planar passes: the first reads in, the last writes out, and the ones in
+    // between alternate between buf and out, so that the one before the last
+    // writes buf
+    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, bool fwd, size_t /*nthreads*/) const
+      {
+      const size_t np = passes.size();
+      if ((!planar) || (in==out) || (l1*ido!=1) || (np<2)) return false;
+      auto pin = reinterpret_cast<const Tfs *>(in);
+      for (size_t n=0; n<np; ++n)
+        {
+        auto pout = reinterpret_cast<Tfs *>(((n+1<np) && ((np-n)%2==0)) ? buf : out);
+        passes[n]->exec_planar(pin, pout, fwd, n==0, n+1==np);
+        pin = pout;
+        }
+      return true;
       }
 
     friend cfftpass_impl<cfft_multipass<Tfs>,Tfs>;
