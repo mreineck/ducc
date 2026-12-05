@@ -175,6 +175,9 @@ template<typename Tfs, size_t tail, typename F> DUCC0_ALWAYS_INLINE size_t with_
 // f(j) for j<n: unrolled with compile-time j if N>0 (then N==n), else a loop
 template<size_t N, typename F> DUCC0_ALWAYS_INLINE void xfor(size_t n, F &&f)
   { if constexpr (N>0) static_for<N>(f); else for (size_t j=0; j<n; ++j) f(j); }
+// calls f(integral_constant<size_t,V>()) for the V of Vs that equals v; false if none does
+template<size_t... Vs, typename F> DUCC0_ALWAYS_INLINE bool with_value(size_t v, F &&f)
+  { return (((v==Vs) && (f(integral_constant<size_t,Vs>()), true)) || ...); }
 
 /* The virtual exec() of a pass class D (CRTP): calls D::exec_<fwd>() with the
    pointers cast to the data type that ti names, the scalar type or the SIMD
@@ -729,7 +732,48 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
     aligned_array<Tcv> tw;  // lane l of tw[k] holds w_N^(l*k)
     size_t bufsz;
 
+  public:
+    /* one transform per line in general_nd: at the full SIMD width from 128
+       on, and in registers with >=8 lanes and whole blocks (with fewer lanes
+       or an overlapping block, the per-line overhead outweighs it) */
+    virtual bool rowwise() const
+      {
+      return ((vlen==fft1d_max_simdlen<Tfs>) && (N>=128))
+          || ((vlen>=8) && with_ct_M([](auto){}) && (M%vlen==0));
+      }
+
+  private:
+    // f(integral_constant M) if exec_ct_ exists for M (32 spills, but is still faster); else false
+    template<typename F> DUCC0_ALWAYS_INLINE bool with_ct_M(F &&f) const
+      {
+      return (M>=vlen) && with_value<4,8,12,16,24,32>(M, [&](auto m) DUCC0_LAMBDA_INLINE
+        { if constexpr (m>=vlen) f(m); });
+      }
+    /* M==Mc known at compile time: everything in registers, no inner plan
+       (not inlined: inlined into exec_, it made the other lengths slower) */
+    template<size_t Mc, bool fwd> DUCC0_NOINLINE void exec_ct_(const Tcs *src, Tcs *dst, Tfs fct) const
+      {
+      array<Tcv,Mc> x;
+      static_for<Mc>([&](auto i) DUCC0_LAMBDA_INLINE{ x[i] = vload<Tfv>(src+vlen*i); });
+      dft<Mc,fwd,Tfs>(x);
+      static_for<(Mc+vlen-1)/vlen>([&](auto ib) DUCC0_LAMBDA_INLINE
+        {
+        constexpr size_t b = min(decltype(ib)::value*vlen, Mc-vlen);  // last block overlapping
+        array<Tcv,vlen> y;
+        static_for<vlen>([&](auto t) DUCC0_LAMBDA_INLINE{ y[t] = x[b+t].template special_mul<fwd>(tw[b+t]); });
+        transpose(y);
+        dft<vlen,fwd,Tfs>(y);
+        if (fct!=Tfs(1))
+          static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ y[k2] *= fct; });
+        static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ vstore(y[k2], dst+b+Mc*k2); });
+        });
+      }
     // src and dst may be the same array
+    template<bool fwd> void run(const Tcs *src, Tcs *dst, Tcs *sbuf, Tfs fct, size_t nthreads) const
+      {
+      if (!with_ct_M([&](auto m) DUCC0_LAMBDA_INLINE { exec_ct_<m,fwd>(src, dst, fct); }))
+        exec_<fwd>(src, dst, sbuf, fct, nthreads);
+      }
     template<bool fwd> void exec_(const Tcs *src, Tcs *dst, Tcs *sbuf, Tfs fct, size_t nthreads) const
       {
       auto xbuf = reinterpret_cast<uintptr_t>(sbuf);
@@ -786,12 +830,12 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
       MR_assert(ti==tics, "bad input type");
       auto in1 = static_cast<Tcs *>(in);
       auto buf1 = static_cast<Tcs *>(buf);
-      fwd ? exec_<true>(in1, in1, buf1, Tfs(1), nthreads) : exec_<false>(in1, in1, buf1, Tfs(1), nthreads);
+      fwd ? run<true>(in1, in1, buf1, Tfs(1), nthreads) : run<false>(in1, in1, buf1, Tfs(1), nthreads);
       return in1;
       }
     virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, Tfs fct, bool fwd, size_t nthreads) const
       {
-      fwd ? exec_<true>(in, out, buf, fct, nthreads) : exec_<false>(in, out, buf, fct, nthreads);
+      fwd ? run<true>(in, out, buf, fct, nthreads) : run<false>(in, out, buf, fct, nthreads);
       return true;
       }
   };

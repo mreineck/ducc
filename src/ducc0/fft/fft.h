@@ -200,6 +200,9 @@ template <typename Tfs> class cfftpass
     virtual void exec_planar(const Tfs * /*in*/, Tfs * /*out*/, bool /*fwd*/,
       bool /*iin*/, bool /*iout*/) const
       { MR_fail("pass cannot work on planar data"); }
+    // true if a single transform of a contiguous line is faster than SIMD
+    // over several lines (general_nd then transforms such lines one by one)
+    virtual bool rowwise() const { return false; }
 
     static vector<size_t> factorize(size_t N)
       {
@@ -345,6 +348,7 @@ template<typename Tfs> class pocketfft_c
     size_t length() const { return N; }
     size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize()+4096/sizeof(Cmplx<Tfs>); }
     size_t footprint() const { return plan->footprint(); }
+    bool rowwise() const { return plan->rowwise(); }
     template<typename Tfd> DUCC0_NOINLINE Cmplx<Tfd> *exec(Cmplx<Tfd> *in, Cmplx<Tfd> *buf,
       Tfs fct, bool fwd, size_t nthreads=1) const
       {

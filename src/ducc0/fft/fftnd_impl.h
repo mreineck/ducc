@@ -693,12 +693,12 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
                 : n_simul*max<size_t>(1, cacheline/(sizeof(T)*n_simul));
         }
 
-      // Contiguous complex lines that have a SIMD single-transform plan (length a
-      // multiple of the SIMD width, >=128) are transformed in place one at a time:
-      // faster than SIMD over lines, which needs register transposes here.
-      constexpr size_t vl1 = fft1d_max_simdlen<T0>;
-      if (nostride && is_same_v<T,Cmplx<T0>> && (len%vl1==0) && (len>=max<size_t>(128,vl1*vl1)))
-        n_simul = n_bunch = 1;
+      // Contiguous complex lines whose plan prefers it (cfftpass::rowwise) are
+      // transformed in place one at a time: faster than SIMD over lines, which
+      // needs register transposes here.
+      if constexpr (is_same_v<T,Cmplx<T0>>)
+        if (nostride && vplan->rowwise())
+          n_simul = n_bunch = 1;
       bool inplace = (in.stride(axes[iax])==1) && (out.stride(axes[iax])==1) && (n_bunch==1);
       MR_assert(n_bunch<=nmax, "must not happen");
       TmpStorage<T,T0> storage(in.size()/len, len, max(plan->bufsize(),vplan->bufsize()), (n_bunch+vlen-1)/vlen, inplace);
