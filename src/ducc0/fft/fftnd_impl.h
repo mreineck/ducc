@@ -639,7 +639,7 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       constexpr auto vlen = fft1d_max_simdlen<T0>;
       constexpr size_t nmax = 64;
       const auto &tin(iax==0? in : out);
-      multi_iter<nmax> it(tin, out, axes[iax], sched.num_threads(), sched.thread_num());
+      multi_iter<64> it(tin, out, axes[iax], sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
 
       // n_simul: vector size
       // n_bunch: total size of bunch (multiple of n_simul)
@@ -703,111 +703,42 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       MR_assert(n_bunch<=nmax, "must not happen");
       TmpStorage<T,T0> storage(in.size()/len, len, max(plan->bufsize(),vplan->bufsize()), (n_bunch+vlen-1)/vlen, inplace);
 
-      // first, do all possible steps of size n_bunch, then n_simul
-      if (n_bunch>1)
+      // One bunch of n_bunch lines, or one group of lv lines (lv=1: a single
+      // line). SIMD only at width n_simul; the lines left over go one by one.
+      auto lines = [&](auto lvc) -> bool
+        {
+        constexpr size_t lv = decltype(lvc)::value;
+        if constexpr ((lv==0) || ((lv>1) && !simd_exists<T0,lv>)) return false;
+        else
+          {
+          if (((lv>1) && (lv!=n_simul)) || (it.remaining()<lv)) return false;
+          using T2 = typename conditional_t<(lv>1), add_vec<T,lv>, type_identity<T>>::type;
+          TmpStorage2<T2,T,T0> storage2(storage);
+          const auto &lplan = (lv>1) ? *plan : *vplan;
+          if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
+            {
+            it.advance(n_bunch);
+            exec.exec_n(it, tin, out, storage2, lplan, fct, n_bunch/lv, nth1d);
+            }
+          else
+            {
+            it.advance(lv);
+            if constexpr (lv>1)
+              exec(it, tin, out, storage2, lplan, fct, nth1d);
+            else
+              exec(it, tin, out, storage2, lplan, fct, nth1d, inplace);
+            }
+          return true;
+          }
+        };
+      while (it.remaining()>0)
         {
 #ifndef DUCC0_NO_SIMD
-        if constexpr (vlen>1)
-          {
-          constexpr size_t lvlen = vlen;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
-        if constexpr ((vlen>2) && (simd_exists<T0,vlen/2>))
-          {
-          constexpr size_t lvlen = vlen/2;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
-        if constexpr ((vlen>4) && (simd_exists<T0,vlen/4>))
-          {
-          constexpr size_t lvlen = vlen/4;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
+        if (lines(integral_constant<size_t,vlen>())) continue;
+        if (lines(integral_constant<size_t,vlen/2>())) continue;
+        if (lines(integral_constant<size_t,vlen/4>())) continue;
 #endif
-        {
-        TmpStorage2<T,T,T0> storage2(storage);
-        while ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-          {
-          it.advance(n_bunch);
-          exec.exec_n(it, tin, out, storage2, *vplan, fct, n_bunch, nth1d);
-          }
-        }
-        }
-        {
-        TmpStorage2<T,T,T0> storage2(storage);
-        while (it.remaining()>0)
-          {
-          it.advance(1);
-          exec(it, tin, out, storage2, *vplan, fct, nth1d, inplace);
-          }
+        lines(integral_constant<size_t,1>());
         }
       };
     // passed by reference: the closure is too big for std::function's inline storage
