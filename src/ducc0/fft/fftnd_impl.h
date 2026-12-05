@@ -455,13 +455,19 @@ template<typename T2, typename T, typename T0> class TmpStorage2
     size_t data_stride() const { return stg.data_stride(); }
   };
 
+/* nvec, the number of groups of lines, is a size_t, or one_t for a single
+   group: then it is known at compile time, and the functions taking it get
+   their own instantiation for that case (without relying on the compiler to
+   specialise them). */
+using one_t = integral_constant<size_t,1>;
+
 /* Gather nvec groups of vlen lines of the input into SIMD buffers (group g at
    dst+g*vstr, lane l of element i = element i of line g*vlen+l) and scatter
    back. Three cases: lines adjacent in memory (plain vector loads/stores),
    contiguous lines (vlen x vlen register transposes), general strides
    (lane by lane). */
-template <DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<Cmplx<typename Tsimd::value_type>> &src, Cmplx<Tsimd> * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
+template <DUCC0_SIMDLIKE Tsimd, typename Titer, typename Tn> DUCC0_NOINLINE void copy_input(const Titer &it,
+  const cfmav<Cmplx<typename Tsimd::value_type>> &src, Cmplx<Tsimd> * DUCC0_RESTRICT dst, Tn nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
   const Cmplx<typename Tsimd::value_type> * DUCC0_RESTRICT ptr = src.data();
@@ -491,8 +497,8 @@ template <DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(c
         dst[j0*vstr+i].i[j1] = ptr[it.iofs(j0*vlen+j1,i)].i;
         }
   }
-template <DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<typename Tsimd::value_type> &src, Tsimd * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
+template <DUCC0_SIMDLIKE Tsimd, typename Titer, typename Tn> DUCC0_NOINLINE void copy_input(const Titer &it,
+  const cfmav<typename Tsimd::value_type> &src, Tsimd * DUCC0_RESTRICT dst, Tn nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
   const typename Tsimd::value_type * DUCC0_RESTRICT ptr = src.data();
@@ -519,8 +525,8 @@ template <DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(c
       for (size_t j1=0; j1<vlen; ++j1)
         dst[j0*vstr+i][j1] = ptr[it.iofs(j0*vlen+j1,i)];
   }
-template <typename T, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<T> &src, T * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
+template <typename T, typename Titer, typename Tn> DUCC0_NOINLINE void copy_input(const Titer &it,
+  const cfmav<T> &src, T * DUCC0_RESTRICT dst, Tn nvec, size_t vstr)
   {
   const T * DUCC0_RESTRICT ptr = src.data();
   if ((nvec==1) && (dst == &src.raw(it.iofs(0)))) return;  // in-place
@@ -535,10 +541,10 @@ template <typename T, typename Titer> DUCC0_NOINLINE void copy_input(const Titer
   }
 template <typename Tbuf, typename Titer, typename T> DUCC0_NOINLINE void copy_input(const Titer &it,
   const cfmav<T> &src, Tbuf * DUCC0_RESTRICT dst)
-  { copy_input(it, src, dst, 1, 0); }
+  { copy_input(it, src, dst, one_t(), 0); }
 
-template<DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const Cmplx<Tsimd> * DUCC0_RESTRICT src, const vfmav<Cmplx<typename Tsimd::value_type>> &dst, size_t nvec, size_t vstr)
+template<DUCC0_SIMDLIKE Tsimd, typename Titer, typename Tn> DUCC0_NOINLINE void copy_output(const Titer &it,
+  const Cmplx<Tsimd> * DUCC0_RESTRICT src, const vfmav<Cmplx<typename Tsimd::value_type>> &dst, Tn nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
   Cmplx<typename Tsimd::value_type> * DUCC0_RESTRICT ptr = dst.data();
@@ -565,8 +571,8 @@ template<DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(c
       for (size_t j1=0; j1<vlen; ++j1)
         ptr[it.oofs(j0*vlen+j1,i)].Set(src[j0*vstr+i].r[j1],src[j0*vstr+i].i[j1]);
   }
-template<DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const Tsimd * DUCC0_RESTRICT src, const vfmav<typename Tsimd::value_type> &dst, size_t nvec, size_t vstr)
+template<DUCC0_SIMDLIKE Tsimd, typename Titer, typename Tn> DUCC0_NOINLINE void copy_output(const Titer &it,
+  const Tsimd * DUCC0_RESTRICT src, const vfmav<typename Tsimd::value_type> &dst, Tn nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
   typename Tsimd::value_type * DUCC0_RESTRICT ptr = dst.data();
@@ -593,8 +599,8 @@ template<DUCC0_SIMDLIKE Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(c
       for (size_t j1=0; j1<vlen; ++j1)
         ptr[it.oofs(j0*vlen+j1,i)] = src[j0*vstr+i][j1];
   }
-template<typename T, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const T * DUCC0_RESTRICT src, const vfmav<T> &dst, size_t nvec, size_t vstr)
+template<typename T, typename Titer, typename Tn> DUCC0_NOINLINE void copy_output(const Titer &it,
+  const T * DUCC0_RESTRICT src, const vfmav<T> &dst, Tn nvec, size_t vstr)
   {
   T * DUCC0_RESTRICT ptr = dst.data();
   if ((nvec==1) && (src == &dst.raw(it.oofs(0)))) return;  // in-place
@@ -609,7 +615,7 @@ template<typename T, typename Titer> DUCC0_NOINLINE void copy_output(const Titer
   }
 template<typename Tbuf, typename Titer, typename T> DUCC0_NOINLINE void copy_output(const Titer &it,
   const Tbuf * DUCC0_RESTRICT src, const vfmav<T> &dst)
-  { copy_output(it, src, dst, 1, 0); }
+  { copy_output(it, src, dst, one_t(), 0); }
 
 template <typename T, size_t vlen> struct add_vec
   { using type = typename simd_select<T, vlen>::type; };
@@ -652,8 +658,8 @@ template<typename T0, typename Tin, typename Tout> size_t lines_per_bunch(const 
    that many are left) or a group of lv lines, at the widest width
    lv<=n_simul for which enough lines are left; single lines last. So the
    lines left over after the groups of n_simul go to narrower widths.
-   group(st, nvec) transforms the nvec groups of lv lines that it has just
-   advanced over; st works on storage with the SIMD type of width lv. */
+   group(st, nvec) transforms the nvec (size_t, or one_t for a single group)
+   groups of lv lines that it has just advanced over; st works on storage with the SIMD type of width lv. */
 template<typename T, typename T0, typename Titer, typename Fgroup>
 void walk_lines(Titer &it, TmpStorage<T,T0> &storage, size_t n_simul, size_t n_bunch,
   Fgroup &&group)
@@ -670,8 +676,8 @@ void walk_lines(Titer &it, TmpStorage<T,T0> &storage, size_t n_simul, size_t n_b
       TmpStorage2<T2,T,T0> st(storage);
       if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
         { it.advance(n_bunch); group(st, n_bunch/lv); }
-      else  // separate call with a constant: lets the compiler specialise for nvec==1
-        { it.advance(lv); group(st, 1); }
+      else
+        { it.advance(lv); group(st, one_t()); }
       return true;
       }
     };
@@ -687,19 +693,20 @@ void walk_lines(Titer &it, TmpStorage<T,T0> &storage, size_t n_simul, size_t n_b
   }
 
 /* Gathers the nvec groups of lines that it has just advanced over into the
-   buffers of st, transforms them with exec, and scatters them back; nvec==1
-   from wherever the plan left the result. inplace: a single contiguous line,
-   transformed in the output array. */
-template<typename Titer, typename T, typename T2, typename T0, typename Tplan, typename Exec>
-DUCC0_NOINLINE void exec_lines(const Titer &it, const cfmav<T> &in, const vfmav<T> &out,
-  TmpStorage2<T2,T,T0> &st, const Tplan &plan, const Exec &exec, T0 fct, size_t nvec,
-  bool inplace, size_t nthreads)
+   buffers of st, transforms them with exec, and scatters them back; a single
+   group (nvec is one_t) from wherever the plan left the result. inplace: a
+   single contiguous line, transformed in the output array. */
+template<typename Titer, typename T, typename T2, typename T0, typename Tplan, typename Exec,
+  typename Tn> DUCC0_NOINLINE void exec_lines(const Titer &it, const cfmav<T> &in,
+  const vfmav<T> &out, TmpStorage2<T2,T,T0> &st, const Tplan &plan, const Exec &exec, T0 fct,
+  Tn nvec, bool inplace, size_t nthreads)
   {
-  if constexpr (is_same_v<T2,T>)
+  constexpr bool single = is_same_v<Tn,one_t>;
+  if constexpr (single && is_same_v<T2,T>)
     if (inplace)
       {
       T *buf = &out.raw(it.oofs(0));
-      if (in.data()!=out.data()) copy_input(it, in, buf, 1, 0);
+      if (in.data()!=out.data()) copy_input(it, in, buf, nvec, 0);
       exec(plan, buf, st.transformBuf(), fct, true, nthreads);
       return;
       }
@@ -707,9 +714,10 @@ DUCC0_NOINLINE void exec_lines(const Titer &it, const cfmav<T> &in, const vfmav<
   size_t dstr = st.data_stride();
   copy_input(it, in, buf, nvec, dstr);
   for (size_t k=0; k<nvec; ++k)
-    res = exec(plan, buf+k*dstr, st.transformBuf(), fct, nvec>1, nthreads);
-  copy_output(it, (nvec>1) ? buf : res, out, nvec, dstr);
+    res = exec(plan, buf+k*dstr, st.transformBuf(), fct, !single, nthreads);
+  copy_output(it, single ? res : buf, out, nvec, dstr);
   }
+
 
 template<typename Tplan, typename T, typename T0, typename Exec>
 DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
@@ -766,7 +774,7 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       MR_assert(n_bunch<=nmax, "must not happen");
       TmpStorage<T,T0> storage(in.size()/len, len, max(plan->bufsize(),vplan->bufsize()), (n_bunch+vlen-1)/vlen, inplace);
 
-      walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, size_t nvec)
+      walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
         {
         constexpr bool simd = !is_same_v<typename decay_t<decltype(st)>::datatype, T>;
         exec_lines(it, tin, out, st, simd ? *plan : *vplan, exec, fct, nvec, inplace, nth1d);
@@ -930,7 +938,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
     size_t n_bunch = single ? 1 : lines_per_bunch<T>(in, out, axis, len, sizeof(T), vlen, sched.num_threads()>1);
     TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, splan->bufsize(), (n_bunch+vlen-1)/vlen, false);
     multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());
-    walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, size_t nvec)
+    walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
       {
       using T2 = typename decay_t<decltype(st)>::datatype;
       T2 *dbuf=st.dataBuf(), *tbuf=st.transformBuf();
@@ -1455,7 +1463,7 @@ template<typename Tplan, typename T0, typename T, typename Exec>
       TmpStorage<T,T0> storage(in.size()/l_in, l_in+l_out, bufsz, 1, false);
       // not multi_iter<vlen>: MSVC C++17 bug with constexpr locals in nested lambdas
       multi_iter<fft1d_max_simdlen<T0>> it(in, out, axis, sched.num_threads(), sched.thread_num());
-      walk_lines(it, storage, vlen, vlen, [&](auto &st, size_t)
+      walk_lines(it, storage, vlen, vlen, [&](auto &st, auto)
         { exec(it, in, out, st, *plan1, *plan2, fkernel); });
     };
   execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T0>), std::ref(work));
