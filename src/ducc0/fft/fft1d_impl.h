@@ -728,7 +728,9 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
     using Tfv = typename simd_select<Tfs,vlen>::type;
     using Tcv = Cmplx<Tfv>;
     size_t N, M;
-    Tcpass<Tfs> mpass;
+    Tcpass<Tfs> mpass;  // the M-point plan, or (rlast>0) its passes but the last
+    vector<Tcpass<Tfs>> passes;
+    size_t rlast=0;     // radix of the last pass, which runs fused with the final step
     aligned_array<Tcv> tw;  // lane l of tw[k] holds w_N^(l*k)
     size_t bufsz;
 
@@ -759,13 +761,7 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
       static_for<(Mc+vlen-1)/vlen>([&](auto ib) DUCC0_LAMBDA_INLINE
         {
         constexpr size_t b = min(decltype(ib)::value*vlen, Mc-vlen);  // last block overlapping
-        array<Tcv,vlen> y;
-        static_for<vlen>([&](auto t) DUCC0_LAMBDA_INLINE{ y[t] = x[b+t].template special_mul<fwd>(tw[b+t]); });
-        transpose(y);
-        dft<vlen,fwd,Tfs>(y);
-        if (fct!=Tfs(1))
-          static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ y[k2] *= fct; });
-        static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ vstore(y[k2], dst+b+Mc*k2); });
+        block<fwd>(x.data()+b, b, dst, fct);
         });
       }
     // src and dst may be the same array
@@ -773,6 +769,36 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
       {
       if (!with_ct_M([&](auto m) DUCC0_LAMBDA_INLINE { exec_ct_<m,fwd>(src, dst, fct); }))
         exec_<fwd>(src, dst, sbuf, fct, nthreads);
+      }
+    // final step for one block: in[t] = res[b+t], t<vlen
+    template<bool fwd> DUCC0_ALWAYS_INLINE void block(const Tcv *in, size_t b, Tcs *dst, Tfs fct) const
+      {
+      array<Tcv,vlen> x;
+      static_for<vlen>([&](auto t) DUCC0_LAMBDA_INLINE{ x[t] = in[t].template special_mul<fwd>(tw[b+t]); });
+      transpose(x);
+      dft<vlen,fwd,Tfs>(x);
+      if (fct!=Tfs(1))
+        static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ x[k2] *= fct; });
+      static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ vstore(x[k2], dst+b+M*k2); });
+      }
+    /* the last inner pass (radix R, ido 1: inputs in[j+R*k], outputs k+Q*j) and
+       the final step, in tiles of vlen consecutive k: their outputs are R whole
+       blocks, which stay in L1 */
+    template<size_t R, bool fwd> DUCC0_NOINLINE void last_(const Tcv *in, Tcs *dst, Tfs fct) const
+      {
+      const size_t Q = M/R;
+      array<Tcv,R*vlen> tile;
+      for (size_t k0=0; k0<Q; k0+=vlen)
+        {
+        for (size_t t=0; t<vlen; ++t)
+          {
+          array<Tcv,R> x;
+          static_for<R>([&](auto j) DUCC0_LAMBDA_INLINE{ x[j] = in[j+R*(k0+t)]; });
+          dft<R,fwd,Tfs>(x);
+          static_for<R>([&](auto j) DUCC0_LAMBDA_INLINE{ tile[j*vlen+t] = x[j]; });
+          }
+        for (size_t j=0; j<R; ++j) block<fwd>(tile.data()+j*vlen, k0+Q*j, dst, fct);
+        }
       }
     template<bool fwd> void exec_(const Tcs *src, Tcs *dst, Tcs *sbuf, Tfs fct, size_t nthreads) const
       {
@@ -788,27 +814,42 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
       for (size_t i=0; i<M; ++i)
         cc2[i] = vload<Tfv>(src+vlen*i);
       static const auto ticv = tidx<Tcv *>();
-      auto res = static_cast<Tcv *>(mpass->exec(ticv, cc2, ch2, buf2, fwd, nthreads));
-      auto block = [&](size_t b)
+      if (rlast==0)
         {
-        array<Tcv,vlen> x;
-        static_for<vlen>([&](auto t) DUCC0_LAMBDA_INLINE{ x[t] = res[b+t].template special_mul<fwd>(tw[b+t]); });
-        transpose(x);
-        dft<vlen,fwd,Tfs>(x);
-        if (fct!=Tfs(1))
-          static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ x[k2] *= fct; });
-        static_for<vlen>([&](auto k2) DUCC0_LAMBDA_INLINE{ vstore(x[k2], dst+b+M*k2); });
-        };
-      size_t b=0;
-      for (; b+vlen<=M; b+=vlen) block(b);
-      if (b<M) block(M-vlen);  // recompute an overlapping last block
+        auto res = static_cast<Tcv *>(mpass->exec(ticv, cc2, ch2, buf2, fwd, nthreads));
+        size_t b=0;
+        for (; b+vlen<=M; b+=vlen) block<fwd>(res+b, b, dst, fct);
+        if (b<M) block<fwd>(res+M-vlen, M-vlen, dst, fct);  // recompute an overlapping last block
+        return;
+        }
+      Tcv *p1=cc2, *p2=ch2;
+      for (size_t n=0; n<passes.size(); ++n)  // the first pass in place
+        if (passes[n]->exec(ticv, p1, (n==0) ? p1 : p2, buf2, fwd, nthreads)==p2) swap(p1,p2);
+      (rlast==8) ? last_<8,fwd>(p1, dst, fct) : last_<4,fwd>(p1, dst, fct);
       }
 
   public:
     cfftp_soa(size_t n, const Troots<Tfs> &roots)
-      : N(n), M(n/vlen), mpass(cfftpass<Tfs>::make_pass(1,1,M,roots)), tw(M)
+      : N(n), M(n/vlen), tw(M)
       {
       MR_assert((N==M*vlen) && (M>=vlen), "bad length for cfftp_soa");
+      /* the last pass fused with the final step, if its radix has a kernel and
+         the tiles are whole; only while input, buffers and output fit the L2
+         (beyond, the tiles' R*vlen output streams were slower).
+         Known cost: rows of a large array in place with 8 threads (bandwidth-
+         bound) were slightly slower: these streams lower the L1 prefetcher's
+         coverage of the next row's read. Fewer threads, larger tiles, software
+         prefetch and buffered output did not help. */
+      auto factors = cfftpass<Tfs>::factorize(M);
+      size_t r = factors.back();
+      if (((r==4) || (r==8)) && ((M/r)%vlen==0) && (4*N*sizeof(Tcs)<=cache_info().l2))
+        {
+        rlast = r;
+        for (size_t i=0, l1=1; i+1<factors.size(); l1*=factors[i++])
+          passes.push_back(cfftpass<Tfs>::make_pass(l1, M/(factors[i]*l1), factors[i], roots));
+        }
+      else
+        mpass = cfftpass<Tfs>::make_pass(1,1,M,roots);
       size_t rfct = roots->size()/N;
       MR_assert(roots->size()==N*rfct, "mismatch");
       for (size_t k=0; k<M; ++k)
@@ -817,12 +858,17 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
           auto w = (*roots)[(rfct*k)*l];  // l*k < N
           tw[k].r[l] = w.r; tw[k].i[l] = w.i;
           }
-      bufsz = (2*M+mpass->bufsize())*vlen + 2*vlen + 2*4096/sizeof(Tcs);  // in units of Tcs
+      // in units of Tcs; the codelet passes of the fused route need no buffer
+      bufsz = (2*M+(mpass ? mpass->bufsize() : 0))*vlen + 2*vlen + 2*4096/sizeof(Tcs);
       }
     virtual size_t bufsize() const { return bufsz; }
     virtual bool needs_copy() const { return false; }
     virtual size_t footprint() const
-      { return tw.size()*sizeof(Tcv)+mpass->footprint(); }
+      {
+      size_t res = tw.size()*sizeof(Tcv) + (mpass ? mpass->footprint() : 0);
+      for (const auto &p: passes) res += p->footprint();
+      return res;
+      }
     virtual void *exec(const type_index &ti, void *in, void * /*copy*/, void *buf,
       bool fwd, size_t nthreads=1) const
       {
