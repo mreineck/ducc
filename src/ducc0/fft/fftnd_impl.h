@@ -708,9 +708,10 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       // n_simul: vector size
       // n_bunch: total size of bunch (multiple of n_simul)
       size_t n_simul=1, n_bunch=1;
-      bool critstride = (((in.stride(axes[iax])*sizeof(T))&4095)==0)
+      // decided by the array that is read: from the second axis on, that is out
+      bool critstride = (((tin.stride(axes[iax])*sizeof(T))&4095)==0)
                      || (((out.stride(axes[iax])*sizeof(T))&4095)==0);
-      bool nostride = (in.stride(axes[iax])==1) && (out.stride(axes[iax])==1);
+      bool nostride = (tin.stride(axes[iax])==1) && (out.stride(axes[iax])==1);
 
       const size_t l2cache=cache_info().l2;
       constexpr size_t cacheline=64;
@@ -763,7 +764,7 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       if constexpr (is_same_v<T,Cmplx<T0>>)
         if (nostride && vplan->rowwise())
           n_simul = n_bunch = 1;
-      bool inplace = (in.stride(axes[iax])==1) && (out.stride(axes[iax])==1) && (n_bunch==1);
+      bool inplace = nostride && (n_bunch==1);
       MR_assert(n_bunch<=nmax, "must not happen");
       TmpStorage<T,T0> storage(in.size()/len, len, max(plan->bufsize(),vplan->bufsize()), (n_bunch+vlen-1)/vlen, inplace);
 
