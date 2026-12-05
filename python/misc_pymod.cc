@@ -29,6 +29,7 @@
 #include "ducc0/bindings/pybind_utils.h"
 #include "ducc0/infra/mav.h"
 #include "ducc0/infra/misc_utils.h"
+#include "ducc0/infra/system.h"
 #include "ducc0/math/constants.h"
 #include "ducc0/math/gl_integrator.h"
 #include "ducc0/math/gridding_kernel.h"

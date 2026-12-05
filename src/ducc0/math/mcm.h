@@ -35,9 +35,9 @@
 
 namespace DUCC0_NAMESPACE {
 
-using namespace std;
-
 namespace detail_mcm {
+
+using namespace std;
 
 static bool neededForToeplitz(int l1, int l2, int l_exact, int l_toeplitz, int dl_band)
   {
