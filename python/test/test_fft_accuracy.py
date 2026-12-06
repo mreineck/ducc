@@ -72,6 +72,9 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   N-D lines of 14 1000 1022 1024 2048 20000
                            real passes (1000, 1024, 2048, 14), complexify
                            without SIMD (1022 has factor 73, 20000 > 10000)
+  (2, 20000) axis 1        r2c/c2r: contiguous lines one at a time on the
+                           vectorize=true plan if a SIMD group of them exceeds
+                           L2 (e.g. 1 MB with AVX2/AVX-512)
   (20, 256) axis 0, complex side contiguous along the axis
                            long double (vl=1): bunches of single lines at a
                            critical stride, never repacked in the array
