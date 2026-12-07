@@ -654,42 +654,39 @@ template<typename T0, typename Tin, typename Tout> size_t lines_per_bunch(const 
     : n_simul*max<size_t>(1, cacheline/(elbytes*n_simul));
   }
 
-/* Walks the lines of it in groups: a bunch of n_bunch lines (as long as
-   that many are left) or a group of lv lines, at the widest width
-   lv<=n_simul for which enough lines are left; single lines last. So the
-   lines left over after the groups of n_simul go to narrower widths.
+/* Walks the lines of it width by width, from the widest SIMD width lv<=n_simul
+   down to single lines: at each width, bunches of n_bunch lines as long as
+   that many are left, then groups of lv lines as long as that many are left;
+   the rest goes to the narrower widths.
    group(st, nvec) transforms the nvec (size_t, or one_t for a single group)
-   groups of lv lines that it has just advanced over; st works on storage with the SIMD type of width lv. */
+   groups of lv lines that it has just advanced over; st works on storage with
+   the SIMD type of width lv. */
 template<typename T, typename T0, typename Titer, typename Fgroup>
 void walk_lines(Titer &it, TmpStorage<T,T0> &storage, size_t n_simul, size_t n_bunch,
   Fgroup &&group)
   {
   constexpr auto vlen = fft1d_max_simdlen<T0>;
-  auto lines = [&](auto lvc) -> bool
+  auto lines = [&](auto lvc)
     {
     constexpr size_t lv = decltype(lvc)::value;
-    if constexpr ((lv==0) || ((lv>1) && !simd_exists<T0,lv>)) return false;
-    else
+    if constexpr ((lv>0) && ((lv==1) || simd_exists<T0,lv>))
       {
-      if ((lv>n_simul) || (it.remaining()<lv)) return false;
+      if ((lv>n_simul) || (it.remaining()<lv)) return;
       using T2 = typename conditional_t<(lv>1), add_vec<T,lv>, type_identity<T>>::type;
       TmpStorage2<T2,T,T0> st(storage);
-      if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-        { it.advance(n_bunch); group(st, n_bunch/lv); }
-      else
+      if (n_bunch>n_simul)
+        while (it.remaining()>=n_bunch)
+          { it.advance(n_bunch); group(st, n_bunch/lv); }
+      while (it.remaining()>=lv)
         { it.advance(lv); group(st, one_t()); }
-      return true;
       }
     };
-  while (it.remaining()>0)
-    {
 #ifndef DUCC0_NO_SIMD
-    if (lines(integral_constant<size_t,vlen>())) continue;
-    if (lines(integral_constant<size_t,vlen/2>())) continue;
-    if (lines(integral_constant<size_t,vlen/4>())) continue;
+  lines(integral_constant<size_t,vlen>());
+  lines(integral_constant<size_t,vlen/2>());
+  lines(integral_constant<size_t,vlen/4>());
 #endif
-    lines(integral_constant<size_t,1>());
-    }
+  lines(integral_constant<size_t,1>());
   }
 
 /* Gathers the nvec groups of lines that it has just advanced over into the
