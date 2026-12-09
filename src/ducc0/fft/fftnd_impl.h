@@ -812,33 +812,32 @@ struct ExecC2C
 
 /* ExecC2C, with output k of every line multiplied by tw[k] afterwards (the
    twiddles of the first step of c2c_fourstep) */
-struct ExecC2CTw
+template<typename T0> struct ExecC2CTw
   {
   bool forward;
-  const void *tw;  // const Cmplx<T0> *
+  const vector<Cmplx<T0>> &w;
 
-  template <typename T0, typename T> DUCC0_ALWAYS_INLINE void twiddle(T *p, size_t n) const
+  template <typename T> DUCC0_ALWAYS_INLINE void twiddle(T *p, size_t n) const
     {
-    auto w = static_cast<const Cmplx<T0> *>(tw);
     if (forward)
       for (size_t k=0; k<n; ++k) p[k] = p[k].template special_mul<true>(w[k]);
     else
       for (size_t k=0; k<n; ++k) p[k] = p[k].template special_mul<false>(w[k]);
     }
-  template <typename T0, typename T> T *operator()(const pocketfft_c<T0> &plan, T *buf, T *tmp,
+  template <typename T> T *operator()(const pocketfft_c<T0> &plan, T *buf, T *tmp,
     T0 fct, bool copyback, size_t nthreads) const
     {
     auto res = exec_line(plan, buf, tmp, fct, copyback, nthreads, forward);
-    twiddle<T0>(res, plan.length());
+    twiddle(res, plan.length());
     return res;
     }
-  template <typename T0> DUCC0_NOINLINE void exec_simple (
+  DUCC0_NOINLINE void exec_simple (
     const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
     size_t nthreads) const
     {
     if (in!=out) copy_n(in, plan.length(), out);
     plan.exec(out, fct, forward, nthreads);
-    twiddle<T0>(out, plan.length());
+    twiddle(out, plan.length());
     }
   };
 
@@ -1075,10 +1074,10 @@ template<typename T> void c2c_fourstep(const cfmav<Cmplx<T>> &in,
   vector<Cmplx<T>> tw(n1);
   for (size_t j2=0; j2<n2; ++j2)
     {
-    for (size_t k1=0; k1<n1; ++k1) tw[k1] = roots[(k1*j2)%n];
+    for (size_t k1=0; k1<n1; ++k1) tw[k1] = roots[k1*j2];
     cfmav<Cmplx<T>> sub_in(in.data()+ptrdiff_t(j2)*si, shp1, stri);
     vfmav<Cmplx<T>> sub_out(out.data()+ptrdiff_t(j2)*so, shp1, stro);
-    general_nd<pocketfft_c<T>>(sub_in, sub_out, {axis}, fct, nthreads, ExecC2CTw{forward, tw.data()});
+    general_nd<pocketfft_c<T>>(sub_in, sub_out, {axis}, fct, nthreads, ExecC2CTw<T>{forward, tw});
     }
   // step 2: the axis split into (n1, n2), transforms along the second part
   shape_t shp2;
