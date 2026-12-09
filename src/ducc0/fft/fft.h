@@ -308,22 +308,38 @@ template<typename T> using Trpass = shared_ptr<rfftpass<T>>;
 // one buffer per thread is kept and grown as needed, so repeated transforms
 // do not pay for allocation and page faults; very large requests get a
 // temporary buffer instead.
-template<typename T> class scratch_space
+// CAUTION: Only a single scratch_space object may be active per thread
+// at any given time. The implementation will try to detect concurrent use
+// and throw an exception in this situation.
+class scratch_base
   {
   private:
-    static constexpr size_t maxkeep = (size_t(1)<<28)/sizeof(T);
-    aligned_array<T> tmp;
-    T *ptr;
+    static constexpr size_t maxkeep = (size_t(1)<<28);
+    aligned_array<unsigned char> tmp;
+    aligned_array<unsigned char> &kept()
+      { static thread_local aligned_array<unsigned char> kept_; return kept_; }
+    bool &in_use()
+      { static thread_local bool in_use_; return in_use_; }
+    unsigned char * &ptr()
+      { static thread_local unsigned char *ptr_; return ptr_; }
 
-  public:
-    scratch_space(size_t n)
+  protected:
+    scratch_base(size_t n)
       {
-      static thread_local aligned_array<T> kept;
-      if (n>maxkeep) { tmp = aligned_array<T>(n); ptr = tmp.data(); return; }
-      if (kept.size()<n) kept = aligned_array<T>(n);
-      ptr = kept.data();
+      MR_assert(!in_use(), "Concurrent use of scratch_space detected!");
+      in_use()=true;
+      if (n>maxkeep) { tmp.realloc(n); ptr() = tmp.data(); return; }
+      if (kept().size()<n) kept().realloc(n);
+      ptr() = kept().data();
       }
-    T *data() { return ptr; }
+    ~scratch_base() { in_use()=false; }
+    unsigned char *data() { return ptr(); }
+  };
+template<typename T> class scratch_space: public scratch_base
+  {
+  public:
+    scratch_space(size_t n) : scratch_base(n*sizeof(T)) {}
+    T *data() { return reinterpret_cast<T *>(scratch_base::data()); }
   };
 
 /* Buffers that the passes ping-pong between must not lie at a multiple of
@@ -878,10 +894,10 @@ template<typename T0> class T_dcst4
         auto res = rfft->exec(y, y+N, fct, true, nthreads);
         {
         auto SGN = [](size_t i)
-           {
-           constexpr T0 sqrt2=T0(1.414213562373095048801688724209698L); //std::numbers::sqrt2_v<T0>;
-           return (i&2) ? -sqrt2 : sqrt2;
-           };
+          {
+          constexpr T0 sqrt2=T0(1.414213562373095048801688724209698L); //std::numbers::sqrt2_v<T0>;
+          return (i&2) ? -sqrt2 : sqrt2;
+          };
         c[n2] = res[0]*SGN(n2+1);
         size_t i=0, i1=1, k=1;
         for (; k<n2; ++i, ++i1, k+=2)
@@ -925,9 +941,7 @@ template<typename T0> class T_dcst4
       }
     template<typename T> DUCC0_NOINLINE void exec_copyback(T c[], T buf[], T0 fct,
       bool /*ortho*/, int /*type*/, bool cosine, size_t nthreads=1) const
-      {
-      exec(c, buf, fct, true, 4, cosine, nthreads);
-      }
+      { exec(c, buf, fct, true, 4, cosine, nthreads); }
     template<typename T> DUCC0_NOINLINE void exec(T c[], T0 fct,
       bool /*ortho*/, int /*type*/, bool cosine, size_t nthreads=1) const
       {
