@@ -318,21 +318,18 @@ class scratch_base
     aligned_array<unsigned char> tmp;
     aligned_array<unsigned char> &kept()
       { static thread_local aligned_array<unsigned char> kept_; return kept_; }
-    bool &in_use()
-      { static thread_local bool in_use_; return in_use_; }
     unsigned char * &ptr()
       { static thread_local unsigned char *ptr_; return ptr_; }
 
   protected:
     scratch_base(size_t n)
       {
-      MR_assert(!in_use(), "Concurrent use of scratch_space detected!");
-      in_use()=true;
+      MR_assert(ptr()==nullptr, "Concurrent use of scratch_space detected!");
       if (n>maxkeep) { tmp.realloc(n); ptr() = tmp.data(); return; }
       if (kept().size()<n) kept().realloc(n);
       ptr() = kept().data();
       }
-    ~scratch_base() { in_use()=false; }
+    ~scratch_base() { ptr()=nullptr; }
     unsigned char *data() { return ptr(); }
   };
 template<typename T> class scratch_space: public scratch_base
