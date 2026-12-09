@@ -1084,6 +1084,30 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
     size_t rfct;
     Troots<Tfs> myroots;
 
+    /* Runs all passes on p1, ping-ponging between p1 and p2; returns the
+       pointer holding the result. With first_inplace, the first pass is asked
+       to work in place (copy==in). */
+    template<typename T> T *run_passes(T *p1, T *p2, T *buf, bool fwd,
+      size_t nthreads=1, bool first_inplace=false) const
+      {
+      static const auto tic = tidx<T *>();
+      for (const auto &pass: passes)
+        {
+        if (static_cast<T *>(pass->exec(tic, p1, first_inplace ? p1 : p2, buf,
+          fwd, nthreads))==p2)
+          swap(p1, p2);
+        first_inplace = false;
+        }
+      return p1;
+      }
+
+    // v multiplied by the twiddle factor for element m of transform i
+    template<bool fwd, typename T> Cmplx<T> twiddle(const Cmplx<T> &v, size_t m, size_t i) const
+      {
+      if ((m==0) || (i==0)) return v;
+      return v.template special_mul<fwd>((*myroots)[rfct*m*i]);
+      }
+
 // FIXME split into sub-functions. This is too long!
     template<bool fwd, typename T> Cmplx<T> *exec_(Cmplx<T> *cc, Cmplx<T> *ch,
       Cmplx<T> *buf, size_t nthreads) const
@@ -1103,20 +1127,11 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
               }
             return reinterpret_cast<Tc *>(pin);
             }
-        static const auto tic=tidx<Tc *>();
-        Tc *p1=cc, *p2=ch;
         // With an odd number of codelet passes the result would end up in ch;
         // the first pass can run in place on SIMD data (requested by cc==ch),
         // which is faster and leaves the result in cc.
         bool first_inplace = planar && (passes.size()&1) && (passes.size()>1) && (!is_same_v<T,Tfs>);
-        for(const auto &pass: passes)
-          {
-          auto res = static_cast<Tc *>(pass->exec(tic, p1, first_inplace ? p1 : p2, buf,
-            fwd, nthreads));
-          if (res==p2) swap (p1,p2);
-          first_inplace = false;
-          }
-        return p1;
+        return run_passes(cc, ch, buf, fwd, nthreads, first_inplace);
         }
       else
         {
@@ -1126,9 +1141,6 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
           using Tcv = Cmplx<Tfv>;
           constexpr size_t vlen = Tfv::size();
           size_t nvtrans = (l1*ido + vlen-1)/vlen;
-          // NOTE: removed "static" here, because it leads to trouble with gcc 7
-          // static const type_index ticv = tidx<Tcv *>();
-          const type_index ticv = tidx<Tcv *>();
 
           if (ido==1)
             {
@@ -1155,13 +1167,7 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
                       cc2[m].i[n] = CC(m,k).i;
                       }
 
-                  Tcv *p1=cc2, *p2=ch2;
-                  for(const auto &pass: passes)
-                    {
-                    auto res = static_cast<Tcv *>(pass->exec(ticv,
-                      p1, p2, buf2, fwd));
-                    if (res==p2) swap (p1,p2);
-                    }
+                  auto p1 = run_passes(cc2, ch2, buf2, fwd);
 
                   for (size_t m=0; m<ip; ++m)
                     for (size_t n=0; n<vlen; ++n)
@@ -1197,28 +1203,14 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
                       cc2[m].i[n] = CC(i,m).i;
                       }
 
-                  Tcv *p1=cc2, *p2=ch2;
-                  for(const auto &pass: passes)
-                    {
-                    auto res = static_cast<Tcv *>(pass->exec(ticv,
-                      p1, p2, buf2, fwd));
-                    if (res==p2) swap (p1,p2);
-                    }
+                  auto p1 = run_passes(cc2, ch2, buf2, fwd);
 
                   for (size_t m=0; m<ip; ++m)
                     for (size_t n=0; n<vlen; ++n)
                       {
                       auto i = itrans*vlen+n;
                       if (i >= ido) break;
-                      if (i==0)
-                        CC(0,m) = { p1[m].r[n], p1[m].i[n] };
-                      else
-                        {
-                        if (m==0)
-                          CC(i,0) = { p1[0].r[n], p1[0].i[n] } ;
-                        else
-                          CC(i,m) = Tcs(p1[m].r[n],p1[m].i[n]).template special_mul<fwd>((*myroots)[rfct*m*i]);
-                        }
+                      CC(i,m) = twiddle<fwd>(Tcs(p1[m].r[n], p1[m].i[n]), m, i);
                       }
                   }
               });
@@ -1229,20 +1221,12 @@ MR_fail("must not get here");
           }
         else
           {
-          static const auto tic = tidx<Cmplx<T> *>();
           if (ido==1)
             {
 // parallelize here!
             for (size_t n=0; n<l1; ++n)
               {
-              Cmplx<T> *p1=&cc[n*ip], *p2=ch;
-              Cmplx<T> *res = nullptr;
-              for(const auto &pass: passes)
-                {
-                res = static_cast<Cmplx<T> *>(pass->exec(tic,
-                  p1, p2, buf, fwd));
-                if (res==p2) swap (p1,p2);
-                }
+              auto res = run_passes(&cc[n*ip], ch, buf, fwd);
               if (res != &cc[n*ip])
                 copy(res, res+ip, cc+n*ip);
               }
@@ -1283,34 +1267,10 @@ MR_fail("must not get here");
               for (size_t n=0; n<ntrans; ++n)
                 {
                 auto i = n+ibunch*bunchsize;
-                Cmplx<T> *p1=&cc2[n*ip], *p2=ch2;
-                Cmplx<T> *res = nullptr;
-                for(const auto &pass: passes)
-                  {
-                  res = static_cast<Cmplx<T> *>(pass->exec(tic,
-                    p1, p2, buf2, fwd));
-                  if (res==p2) swap (p1,p2);
-                  }
-                if (res==&cc2[n*ip]) // no copying necessary
-                  {
-                  if (i!=0)
-                    {
-                    for (size_t m=1; m<ip; ++m)
-                      cc2[n*ip+m] = cc2[n*ip+m].template special_mul<fwd>((*myroots)[rfct*m*i]);
-                    }
-                  }
-                else
-                  {
-                  if (i==0)
-                    for (size_t m=0; m<ip; ++m)
-                      cc2[n*ip+m] = res[m];
-                  else
-                    {
-                    cc2[n*ip] = res[0];
-                    for (size_t m=1; m<ip; ++m)
-                      cc2[n*ip+m] = res[m].template special_mul<fwd>((*myroots)[rfct*m*i]);
-                    }
-                  }
+                auto res = run_passes(&cc2[n*ip], ch2, buf2, fwd);
+                // (if res==&cc2[n*ip], this works in place)
+                for (size_t m=0; m<ip; ++m)
+                  cc2[n*ip+m] = twiddle<fwd>(res[m], m, i);
                 }
               for (size_t m=0; m<ip; ++m)
                 for (size_t n=0; n<ntrans; ++n)
@@ -1339,29 +1299,22 @@ MR_fail("must not get here");
       // better (measured on a 16 MB L3: splitting smaller arrays was up to 3x
       // slower, not splitting 13 MB and more up to 1.7x slower)
       size_t lim = (size_t(1)<<23)/sizeof(Cmplx<Tfs>);
+      vector<size_t> factors;
       if (ip<=lim)
+        factors = cfftpass<Tfs>::factorize(ip);
+      else  // two packets of roughly equal size
         {
-        auto factors = cfftpass<Tfs>::factorize(ip);
-        size_t l1l=1;
-        for (auto fct: factors)
-          {
-          passes.push_back(cfftpass<Tfs>::make_pass(l1l, ip/(fct*l1l), fct, roots, false));
-          l1l*=fct;
-          }
+        factors.assign(2, 1);
+        auto primes = util1d::prime_factors(ip);
+        sort(primes.begin(), primes.end(), std::greater<size_t>());
+        for (auto p: primes)
+          factors[factors[0]>factors[1]] *= p;
         }
-      else
+      size_t l1l=1;
+      for (auto fct: factors)
         {
-        vector<size_t> packets(2,1);
-        auto factors = util1d::prime_factors(ip);
-        sort(factors.begin(), factors.end(), std::greater<size_t>());
-        for (auto fct: factors)
-          (packets[0]>packets[1]) ? packets[1]*=fct : packets[0]*=fct;
-        size_t l1l=1;
-        for (auto pkt: packets)
-          {
-          passes.push_back(cfftpass<Tfs>::make_pass(l1l, ip/(pkt*l1l), pkt, roots, false));
-          l1l*=pkt;
-          }
+        passes.push_back(cfftpass<Tfs>::make_pass(l1l, ip/(fct*l1l), fct, roots, false));
+        l1l*=fct;
         }
       planar = true;
       for (const auto &pass: passes)
