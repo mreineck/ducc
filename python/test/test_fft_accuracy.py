@@ -59,6 +59,7 @@ N-D (general_nd):
                            cfft_multipass split into two nested passes (>8 MB)
   (4096, 256)[:, :32] f64, (4096, 512)[:, :64] f32, nthreads 4
                            four-step along an axis at a critical stride
+                           (general_nd, c2c_fourstep)
   (6, 1024) axis 1         contiguous lines on the row-wise SoA path
   (16, 60), (33, 17), (5, 7, 9)
                            SIMD over lines, strided and contiguous axes

@@ -767,8 +767,38 @@ DUCC0_NOINLINE void general_axis(const cfmav<T> &in, const vfmav<T> &out,
   execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T0>), std::ref(work));
   }
 
+/* c2c along a strided axis as a four-step transform. Along an axis whose
+   elements are a multiple of 4 KB apart, each line is read in pieces of a few
+   cache lines, which makes the transform memory-bound far above the cost of
+   the same transform along a contiguous axis. With n = n1*n2 the transform is
+   done in two steps of short lengths, which fit many more lines into the L2
+   tiles of general_nd, so the rows are read in long contiguous pieces:
+     1. for each j2: transforms of length n1 over the elements j2, j2+n2, ...;
+        output k1 is multiplied by w_n^(k1*j2)
+     2. transforms of length n2 over consecutive elements
+     3. element k1*n2+k2 now holds output k2*n1+k1: the hyperplanes along the
+        axis are permuted in place, cycle by cycle
+   Measured on a Ryzen 7 7840U with 8 threads: worth it from n=4096 on, and
+   only with several threads (one thread is compute-bound and loses). */
+template<typename T> size_t fourstep_n1(const fmav_info &in, const fmav_info &out,
+  size_t axis, size_t nthreads)
+  {
+  size_t n = in.shape(axis);
+  if ((in.ndim()<2) || (n<4096)) return 0;
+  if (util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>)<2) return 0;
+  auto crit = [](ptrdiff_t str) { return ((str*ptrdiff_t(sizeof(Cmplx<T>)))&4095)==0; };
+  if (!(crit(in.stride(axis)) || crit(out.stride(axis)))) return 0;
+  return fourstep_split(n);
+  }
+// (defined after the transforms of general_nd, which it uses)
+struct ExecC2C;
+template<typename T> void c2c_fourstep(const cfmav<Cmplx<T>> &in,
+  const vfmav<Cmplx<T>> &out, size_t axis, size_t n1, bool forward, T fct,
+  size_t nthreads);
+
 /* The transforms along axes, one axis after the other: the first reads in,
-   the others work on out in place. */
+   the others work on out in place. c2c along a strided axis may run as a
+   four-step transform (fourstep_n1). */
 template<typename Tplan, typename T, typename T0, typename Exec>
 DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
   const shape_t &axes, T0 fct, size_t nthreads, const Exec &exec)
@@ -796,13 +826,21 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
   shared_ptr<Tplan> plan, vplan;
   for (size_t iax=0; iax<ax.size(); ++iax)
     {
+    const auto &tin((iax==0) ? in : out);
+    if constexpr (is_same_v<Exec,ExecC2C>)  // c2c along a strided axis: see fourstep_n1
+      if (size_t n1=fourstep_n1<T0>(tin, out, ax[iax], nthreads))
+        {
+        c2c_fourstep<T0>(tin, out, ax[iax], n1, exec.forward, fct, nthreads);
+        fct = T0(1);
+        continue;
+        }
     size_t len=in.shape(ax[iax]);
     if ((!plan) || (len!=plan->length()))
       {
       plan = get_plan<Tplan>(len, in.ndim()==1, mt);
       vplan = (in.ndim()==1) ? plan : get_plan<Tplan>(len, true);
       }
-    general_axis((iax==0) ? in : out, out, ax[iax], *plan, *vplan, fct, nthreads, exec);
+    general_axis(tin, out, ax[iax], *plan, *vplan, fct, nthreads, exec);
     fct = T0(1); // factor has been applied, use 1 for remaining axes
     }
   }
@@ -864,6 +902,71 @@ template<typename T0> struct ExecC2CTw
     twiddle(out, plan.length());
     }
   };
+
+template<typename T> void c2c_fourstep(const cfmav<Cmplx<T>> &in,
+  const vfmav<Cmplx<T>> &out, size_t axis, size_t n1, bool forward, T fct,
+  size_t nthreads)
+  {
+  const size_t n=in.shape(axis), n2=n/n1, nd=in.ndim();
+  const ptrdiff_t si=in.stride(axis), so=out.stride(axis);
+  // step 1
+  UnityRoots<T,Cmplx<T>> roots(n);
+  shape_t shp1(in.shape());
+  shp1[axis] = n1;
+  auto stri(in.stride()), stro(out.stride());
+  stri[axis] = si*ptrdiff_t(n2);
+  stro[axis] = so*ptrdiff_t(n2);
+  vector<Cmplx<T>> tw(n1);
+  for (size_t j2=0; j2<n2; ++j2)
+    {
+    for (size_t k1=0; k1<n1; ++k1) tw[k1] = roots[k1*j2];
+    cfmav<Cmplx<T>> sub_in(in.data()+ptrdiff_t(j2)*si, shp1, stri);
+    vfmav<Cmplx<T>> sub_out(out.data()+ptrdiff_t(j2)*so, shp1, stro);
+    general_nd<pocketfft_c<T>>(sub_in, sub_out, {axis}, fct, nthreads, ExecC2CTw<T>{forward, tw});
+    }
+  // step 2: the axis split into (n1, n2), transforms along the second part
+  shape_t shp2;
+  auto str2 = out.stride();
+  str2.clear();
+  for (size_t i=0; i<nd; ++i)
+    {
+    if (i==axis)
+      { shp2.push_back(n1); str2.push_back(so*ptrdiff_t(n2)); shp2.push_back(n2); str2.push_back(so); }
+    else
+      { shp2.push_back(out.shape(i)); str2.push_back(out.stride(i)); }
+    }
+  vfmav<Cmplx<T>> v2(out.data(), shp2, str2);
+  general_nd<pocketfft_c<T>>(cfmav<Cmplx<T>>(v2), v2, {axis+1}, T(1), nthreads, ExecC2C{forward});
+  // step 3: hyperplane j must receive the content of plane src(j)
+  auto src = [n1,n2](size_t j) { return (j%n1)*n2 + j/n1; };
+  vector<size_t> leaders;  // smallest index of every cycle of length > 1
+  for (size_t i=0; i<n; ++i)
+    {
+    size_t j=src(i);
+    while (j>i) j=src(j);
+    if ((j==i) && (src(i)!=i)) leaders.push_back(i);
+    }
+  shape_t shpp;
+  auto strp = out.stride();
+  strp.clear();
+  for (size_t i=0; i<nd; ++i)
+    if (i!=axis) { shpp.push_back(out.shape(i)); strp.push_back(out.stride(i)); }
+  auto plane = [&](size_t j) { return vfmav<Cmplx<T>>(out.data()+ptrdiff_t(j)*so, shpp, strp); };
+  auto assign = [](Cmplx<T> &a, const Cmplx<T> &b) { a=b; };
+  execDynamic(leaders.size(), nthreads, 1, [&](Scheduler &sched)
+    {
+    vfmav<Cmplx<T>> tmp(shpp);
+    while (auto rng=sched.getNext())
+      for (auto c=rng.lo; c<rng.hi; ++c)
+        {
+        size_t i0=leaders[c], j=i0;
+        mav_apply(assign, 1, tmp, plane(i0));
+        for (size_t s2=src(j); s2!=i0; j=s2, s2=src(j))
+          mav_apply(assign, 1, plane(j), plane(s2));
+        mav_apply(assign, 1, plane(j), tmp);
+        }
+    });
+  }
 
 struct [[maybe_unused]] ExecHartley
   {
@@ -1112,121 +1215,12 @@ template<typename Tfs> class cfftp_fourstep: public cfftpass<Tfs>
 
 } // unnamed namespace
 
-/* c2c along a strided axis as a four-step transform. Along an axis whose
-   elements are a multiple of 4 KB apart, each line is read in pieces of a few
-   cache lines, which makes the transform memory-bound far above the cost of
-   the same transform along a contiguous axis. With n = n1*n2 the transform is
-   done in two steps of short lengths, which fit many more lines into the L2
-   tiles of general_nd, so the rows are read in long contiguous pieces:
-     1. for each j2: transforms of length n1 over the elements j2, j2+n2, ...;
-        output k1 is multiplied by w_n^(k1*j2)
-     2. transforms of length n2 over consecutive elements
-     3. element k1*n2+k2 now holds output k2*n1+k1: the hyperplanes along the
-        axis are permuted in place, cycle by cycle
-   Measured on a Ryzen 7 7840U with 8 threads: worth it from n=4096 on, and
-   only with several threads (one thread is compute-bound and loses). */
-template<typename T> size_t fourstep_n1(const fmav_info &in, const fmav_info &out,
-  size_t axis, size_t nthreads)
-  {
-  size_t n = in.shape(axis);
-  if ((in.ndim()<2) || (n<4096)) return 0;
-  if (util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>)<2) return 0;
-  auto crit = [](ptrdiff_t str) { return ((str*ptrdiff_t(sizeof(Cmplx<T>)))&4095)==0; };
-  if (!(crit(in.stride(axis)) || crit(out.stride(axis)))) return 0;
-  return fourstep_split(n);
-  }
-template<typename T> void c2c_fourstep(const cfmav<Cmplx<T>> &in,
-  const vfmav<Cmplx<T>> &out, size_t axis, size_t n1, bool forward, T fct,
-  size_t nthreads)
-  {
-  const size_t n=in.shape(axis), n2=n/n1, nd=in.ndim();
-  const ptrdiff_t si=in.stride(axis), so=out.stride(axis);
-  // step 1
-  UnityRoots<T,Cmplx<T>> roots(n);
-  shape_t shp1(in.shape());
-  shp1[axis] = n1;
-  auto stri(in.stride()), stro(out.stride());
-  stri[axis] = si*ptrdiff_t(n2);
-  stro[axis] = so*ptrdiff_t(n2);
-  vector<Cmplx<T>> tw(n1);
-  for (size_t j2=0; j2<n2; ++j2)
-    {
-    for (size_t k1=0; k1<n1; ++k1) tw[k1] = roots[k1*j2];
-    cfmav<Cmplx<T>> sub_in(in.data()+ptrdiff_t(j2)*si, shp1, stri);
-    vfmav<Cmplx<T>> sub_out(out.data()+ptrdiff_t(j2)*so, shp1, stro);
-    general_nd<pocketfft_c<T>>(sub_in, sub_out, {axis}, fct, nthreads, ExecC2CTw<T>{forward, tw});
-    }
-  // step 2: the axis split into (n1, n2), transforms along the second part
-  shape_t shp2;
-  auto str2 = out.stride();
-  str2.clear();
-  for (size_t i=0; i<nd; ++i)
-    {
-    if (i==axis)
-      { shp2.push_back(n1); str2.push_back(so*ptrdiff_t(n2)); shp2.push_back(n2); str2.push_back(so); }
-    else
-      { shp2.push_back(out.shape(i)); str2.push_back(out.stride(i)); }
-    }
-  vfmav<Cmplx<T>> v2(out.data(), shp2, str2);
-  general_nd<pocketfft_c<T>>(cfmav<Cmplx<T>>(v2), v2, {axis+1}, T(1), nthreads, ExecC2C{forward});
-  // step 3: hyperplane j must receive the content of plane src(j)
-  auto src = [n1,n2](size_t j) { return (j%n1)*n2 + j/n1; };
-  vector<size_t> leaders;  // smallest index of every cycle of length > 1
-  for (size_t i=0; i<n; ++i)
-    {
-    size_t j=src(i);
-    while (j>i) j=src(j);
-    if ((j==i) && (src(i)!=i)) leaders.push_back(i);
-    }
-  shape_t shpp;
-  auto strp = out.stride();
-  strp.clear();
-  for (size_t i=0; i<nd; ++i)
-    if (i!=axis) { shpp.push_back(out.shape(i)); strp.push_back(out.stride(i)); }
-  auto plane = [&](size_t j) { return vfmav<Cmplx<T>>(out.data()+ptrdiff_t(j)*so, shpp, strp); };
-  auto assign = [](Cmplx<T> &a, const Cmplx<T> &b) { a=b; };
-  execDynamic(leaders.size(), nthreads, 1, [&](Scheduler &sched)
-    {
-    vfmav<Cmplx<T>> tmp(shpp);
-    while (auto rng=sched.getNext())
-      for (auto c=rng.lo; c<rng.hi; ++c)
-        {
-        size_t i0=leaders[c], j=i0;
-        mav_apply(assign, 1, tmp, plane(i0));
-        for (size_t s2=src(j); s2!=i0; j=s2, s2=src(j))
-          mav_apply(assign, 1, plane(j), plane(s2));
-        mav_apply(assign, 1, plane(j), tmp);
-        }
-    });
-  }
-
 template<typename T> DUCC0_NOINLINE void c2c(const cfmav<complex<T>> &in,
   const vfmav<complex<T>> &out, const shape_t &axes, bool forward,
   T fct, size_t nthreads)
   {
   util::sanity_check_onetype(in, out, in.data()==out.data(), axes);
   if (in.size()==0) return;
-
-  // strided axes of length >= 4096 at a critical stride: four-step (see
-  // c2c_fourstep); then all axes one by one, in the given order
-  for (auto ax: axes)
-    if (fourstep_n1<T>(in, out, ax, nthreads))
-      {
-      const auto &in2(reinterpret_cast<const cfmav<Cmplx<T> >&>(in));
-      const auto &out2(reinterpret_cast<const vfmav<Cmplx<T> >&>(out));
-      bool first = true;
-      for (auto a: axes)
-        {
-        const auto &src(first ? in2 : cfmav<Cmplx<T>>(out2));
-        if (size_t n1=fourstep_n1<T>(src, out2, a, nthreads))
-          c2c_fourstep<T>(src, out2, a, n1, forward, first ? fct : T(1), nthreads);
-        else
-          general_nd<pocketfft_c<T>>(src, out2, {a}, first ? fct : T(1), nthreads, ExecC2C{forward});
-        first = false;
-        }
-      return;
-      }
-
   const auto &in2(reinterpret_cast<const cfmav<Cmplx<T> >&>(in));
   const auto &out2(reinterpret_cast<const vfmav<Cmplx<T> >&>(out));
   general_nd<pocketfft_c<T>>(in2, out2, axes, fct, nthreads, ExecC2C{forward});
