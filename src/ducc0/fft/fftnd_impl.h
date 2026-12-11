@@ -718,10 +718,60 @@ template<typename Titer, typename T, typename T2, typename T0, typename Tplan, t
   }
 
 
+/* The transforms along axis of in, written to out: SIMD groups of lines on
+   plan, single lines on vplan. A 1-D array (one transform) runs it on nthreads
+   threads; otherwise the lines are spread over the threads. */
+template<typename Tplan, typename T, typename T0, typename Exec>
+DUCC0_NOINLINE void general_axis(const cfmav<T> &in, const vfmav<T> &out,
+  size_t axis, const Tplan &plan, const Tplan &vplan, T0 fct, size_t nthreads,
+  const Exec &exec)
+  {
+  const size_t len = in.shape(axis), nth1d = (in.ndim()==1) ? nthreads : 1;
+  auto work = [&](Scheduler &sched)
+    {
+    constexpr auto vlen = fft1d_max_simdlen<T0>;
+    constexpr size_t nmax = 64;
+    multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
+
+    bool nostride = (in.stride(axis)==1) && (out.stride(axis)==1);
+    const size_t l2cache=cache_info().l2;
+
+    // n_simul: SIMD width, n_bunch: lines gathered at once (a multiple of it).
+    // Contiguous lines: SIMD over only as many as fit into L2 (a line too
+    // long for L2 alone: one at a time, in place, on the vectorised plan).
+    // Strided lines: always SIMD over lines, also long ones (one at a time,
+    // they were up to 1.8x slower, at a critical stride up to 6.5x).
+    auto wss = [&](size_t vl) { return sizeof(T)*(2*len*vl + plan.bufsize()); };
+    size_t n_simul = vlen;
+    if (nostride)
+      while ((n_simul>1) && (wss(n_simul)>l2cache)) n_simul /= 2;
+    size_t n_bunch = lines_per_bunch<T0>(in, out, axis, len, sizeof(T), n_simul, sched.num_threads()>1);
+
+    // Contiguous complex lines whose plan prefers it (cfftpass::rowwise) are
+    // transformed in place one at a time: faster than SIMD over lines, which
+    // needs register transposes here.
+    if constexpr (is_same_v<T,Cmplx<T0>>)
+      if (nostride && vplan.rowwise())
+        n_simul = n_bunch = 1;
+    bool inplace = nostride && (n_bunch==1);
+    MR_assert(n_bunch<=nmax, "must not happen");
+    TmpStorage<T,T0> storage(in.size()/len, len, max(plan.bufsize(),vplan.bufsize()), (n_bunch+vlen-1)/vlen, inplace);
+
+    walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
+      {
+      constexpr bool simd = !is_same_v<typename decay_t<decltype(st)>::datatype, T>;
+      exec_lines(it, in, out, st, simd ? plan : vplan, exec, fct, nvec, inplace, nth1d);
+      });
+    };
+  // passed by reference: the closure is too big for std::function's inline storage
+  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T0>), std::ref(work));
+  }
+
+/* The transforms along axes, one axis after the other: the first reads in,
+   the others work on out in place. */
 template<typename Tplan, typename T, typename T0, typename Exec>
 DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
-  const shape_t &axes, T0 fct, size_t nthreads, const Exec &exec,
-  const bool /*allow_inplace*/=true)
+  const shape_t &axes, T0 fct, size_t nthreads, const Exec &exec)
   {
   // a 1-D array: one transform, which gets all threads
   bool mt = (in.ndim()==1) && (adjust_nthreads(nthreads)>1);
@@ -731,58 +781,28 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
     exec.exec_simple(in.data(), out.data(), *plan, fct, nthreads);
     return;
     }
-  shared_ptr<Tplan> plan, vplan;
-  size_t nth1d = (in.ndim()==1) ? nthreads : 1;
-
-  for (size_t iax=0; iax<axes.size(); ++iax)
+  // Out of place, an axis that is contiguous in out but not in in goes last
+  // (it then reads out), else one that is contiguous in in goes first.
+  shape_t ax(axes);
+  if ((ax.size()>1) && (in.data()!=out.data()))
     {
-    size_t len=in.shape(axes[iax]);
+    if ((in.stride(ax[0])!=1) && (out.stride(ax[0])==1))
+      swap(ax[0], ax.back());
+    else
+      for (size_t i=1; i<ax.size(); ++i)
+        if (in.stride(ax[i])==1)
+          { swap(ax[0], ax[i]); break; }
+    }
+  shared_ptr<Tplan> plan, vplan;
+  for (size_t iax=0; iax<ax.size(); ++iax)
+    {
+    size_t len=in.shape(ax[iax]);
     if ((!plan) || (len!=plan->length()))
       {
       plan = get_plan<Tplan>(len, in.ndim()==1, mt);
       vplan = (in.ndim()==1) ? plan : get_plan<Tplan>(len, true);
       }
-
-    auto work = [&](Scheduler &sched)
-      {
-      constexpr auto vlen = fft1d_max_simdlen<T0>;
-      constexpr size_t nmax = 64;
-      const auto &tin(iax==0? in : out);
-      multi_iter<64> it(tin, out, axes[iax], sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
-
-      // decided by the array that is read: from the second axis on, that is out
-      bool nostride = (tin.stride(axes[iax])==1) && (out.stride(axes[iax])==1);
-      const size_t l2cache=cache_info().l2;
-
-      // n_simul: SIMD width, n_bunch: lines gathered at once (a multiple of it).
-      // Contiguous lines: SIMD over only as many as fit into L2 (a line too
-      // long for L2 alone: one at a time, in place, on the vectorised plan).
-      // Strided lines: always SIMD over lines, also long ones (one at a time,
-      // they were up to 1.8x slower, at a critical stride up to 6.5x).
-      auto wss = [&](size_t vl) { return sizeof(T)*(2*len*vl + plan->bufsize()); };
-      size_t n_simul = vlen;
-      if (nostride)
-        while ((n_simul>1) && (wss(n_simul)>l2cache)) n_simul /= 2;
-      size_t n_bunch = lines_per_bunch<T0>(tin, out, axes[iax], len, sizeof(T), n_simul, sched.num_threads()>1);
-
-      // Contiguous complex lines whose plan prefers it (cfftpass::rowwise) are
-      // transformed in place one at a time: faster than SIMD over lines, which
-      // needs register transposes here.
-      if constexpr (is_same_v<T,Cmplx<T0>>)
-        if (nostride && vplan->rowwise())
-          n_simul = n_bunch = 1;
-      bool inplace = nostride && (n_bunch==1);
-      MR_assert(n_bunch<=nmax, "must not happen");
-      TmpStorage<T,T0> storage(in.size()/len, len, max(plan->bufsize(),vplan->bufsize()), (n_bunch+vlen-1)/vlen, inplace);
-
-      walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
-        {
-        constexpr bool simd = !is_same_v<typename decay_t<decltype(st)>::datatype, T>;
-        exec_lines(it, tin, out, st, simd ? *plan : *vplan, exec, fct, nvec, inplace, nth1d);
-        });
-      };
-    // passed by reference: the closure is too big for std::function's inline storage
-    execParallel(util::thread_count(nthreads, in, axes[iax], fft1d_max_simdlen<T0>), std::ref(work));
+    general_axis((iax==0) ? in : out, out, ax[iax], *plan, *vplan, fct, nthreads, exec);
     fct = T0(1); // factor has been applied, use 1 for remaining axes
     }
   }
@@ -1202,24 +1222,6 @@ template<typename T> DUCC0_NOINLINE void c2c(const cfmav<complex<T>> &in,
 
   const auto &in2(reinterpret_cast<const cfmav<Cmplx<T> >&>(in));
   const auto &out2(reinterpret_cast<const vfmav<Cmplx<T> >&>(out));
-  if ((axes.size()>1) && (in.data()!=out.data())) // optimize axis order
-    {
-    if ((in.stride(axes[0])!=1)&&(out.stride(axes[0])==1))
-      {
-      shape_t axes2(axes);
-      swap(axes2[0],axes2.back());
-      general_nd<pocketfft_c<T>>(in2, out2, axes2, fct, nthreads, ExecC2C{forward});
-      return;
-      }
-    for (size_t i=1; i<axes.size(); ++i)
-      if (in.stride(axes[i])==1)
-        {
-        shape_t axes2(axes);
-        swap(axes2[0],axes2[i]);
-        general_nd<pocketfft_c<T>>(in2, out2, axes2, fct, nthreads, ExecC2C{forward});
-        return;
-        }
-    }
   general_nd<pocketfft_c<T>>(in2, out2, axes, fct, nthreads, ExecC2C{forward});
   }
 
@@ -1348,7 +1350,7 @@ template<typename T> DUCC0_NOINLINE void r2r_separable_hartley(const cfmav<T> &i
   util::sanity_check_onetype(in, out, in.data()==out.data(), axes);
   if (in.size()==0) return;
   general_nd<pocketfft_hartley<T>>(in, out, axes, fct, nthreads,
-    ExecHartley{}, false);
+    ExecHartley{});
   }
 
 template<typename T> DUCC0_NOINLINE void r2r_separable_fht(const cfmav<T> &in,
@@ -1357,7 +1359,7 @@ template<typename T> DUCC0_NOINLINE void r2r_separable_fht(const cfmav<T> &in,
   util::sanity_check_onetype(in, out, in.data()==out.data(), axes);
   if (in.size()==0) return;
   general_nd<pocketfft_fht<T>>(in, out, axes, fct, nthreads,
-    ExecFHT{}, false);
+    ExecFHT{});
   }
 
 namespace {
