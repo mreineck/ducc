@@ -175,6 +175,10 @@ struct util1d // hack to avoid duplicate symbols
 // T: "type", f/c: "float/complex", s/v: "scalar/vector"
 template <typename Tfs> class cfftpass
   {
+  private:
+    virtual void *vexec(const type_index &ti, void *in, void *copy, void *buf,
+      bool fwd, size_t nthreads=1) const = 0;
+    
   public:
     virtual ~cfftpass(){}
     using Tcs = Cmplx<Tfs>;
@@ -185,8 +189,12 @@ template <typename Tfs> class cfftpass
     // approximate memory consumption of this pass (plus potential sub-passes)
     virtual size_t footprint() const = 0;
     virtual bool needs_copy() const = 0;
-    virtual void *exec(const type_index &ti, void *in, void *copy, void *buf,
-      bool fwd, size_t nthreads=1) const = 0;
+    template<typename T> T *exec(T *in, T *copy, T *buf,
+      bool fwd, size_t nthreads=1) const
+      {
+      static const auto ti = tidx<T *>();
+      return static_cast<T *>(vexec(ti, in, copy, buf, fwd, nthreads));
+      }
     // a whole transform of scalar data from in to out (in==out is allowed),
     // multiplied by fct, with N values of scratch space in buf; false if the
     // pass cannot do it (the caller then copies in to out and runs exec()).
@@ -246,6 +254,10 @@ template <typename Tfs> class cfftpass
 
 template <typename Tfs> class rfftpass
   {
+  private:
+    virtual void *vexec(const type_index &ti, void *in, void *copy, void *buf,
+      bool fwd, size_t nthreads=1) const = 0;
+    
   public:
     virtual ~rfftpass(){}
 
@@ -255,8 +267,12 @@ template <typename Tfs> class rfftpass
     // approximate memory consumption of this pass (plus potential sub-passes)
     virtual size_t footprint() const = 0;
     virtual bool needs_copy() const = 0;
-    virtual void *exec(const type_index &ti, void *in, void *copy, void *buf,
-      bool fwd, size_t nthreads=1) const = 0;
+    template<typename T> T *exec(T *in, T *copy, T *buf,
+      bool fwd, size_t nthreads=1) const
+      {
+      static const auto ti = tidx<T *>();
+      return static_cast<T *>(vexec(ti, in, copy, buf, fwd, nthreads));
+      }
     // whole transforms of scalar data in numpy layout (N/2+1 complex values),
     // out of place or in place, scaled by fct; conj: of the conjugate result
     // resp. input. false if the pass cannot do it.
@@ -365,10 +381,8 @@ template<typename Tfs> class pocketfft_c
     template<typename Tfd> DUCC0_NOINLINE Cmplx<Tfd> *exec(Cmplx<Tfd> *in, Cmplx<Tfd> *buf,
       Tfs fct, bool fwd, size_t nthreads=1) const
       {
-      static const auto tic = tidx<Cmplx<Tfd> *>();
       auto ch = buf+skew(in, buf);
-      auto res = static_cast<Cmplx<Tfd> *>(plan->exec(tic,
-        in, ch, ch+N*plan->needs_copy(), fwd, nthreads));
+      auto res = plan->exec(in, ch, ch+N*plan->needs_copy(), fwd, nthreads);
       if (fct!=Tfs(1))
         for (size_t i=0; i<N; ++i) res[i]*=fct;
       return res;
@@ -376,12 +390,10 @@ template<typename Tfs> class pocketfft_c
     template<typename Tfd> DUCC0_NOINLINE void exec_copyback(Cmplx<Tfd> *in, Cmplx<Tfd> *buf,
       Tfs fct, bool fwd, size_t nthreads=1) const
       {
-      static const auto tic = tidx<Cmplx<Tfd> *>();
       auto ch = buf+skew(in, buf);
       if constexpr (is_same_v<Tfd,Tfs>)  // plans that work in place and apply fct themselves
         if (plan->exec_oop(in, in, ch, fct, fwd, nthreads)) return;
-      auto res = static_cast<Cmplx<Tfd> *>(plan->exec(tic,
-        in, ch, ch+N*plan->needs_copy(), fwd, nthreads));
+      auto res = plan->exec(in, ch, ch+N*plan->needs_copy(), fwd, nthreads);
       if (res==in)
         {
         if (fct!=Tfs(1))
@@ -433,9 +445,7 @@ template<typename Tfs> class pocketfft_r
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
       bool fwd, size_t nthreads=1) const
       {
-      static const auto tifd = tidx<Tfd *>();
-      auto res = static_cast<Tfd *>(plan->exec(tifd, in, buf,
-        buf+N*plan->needs_copy(), fwd, nthreads));
+      auto res = plan->exec(in, buf, buf+N*plan->needs_copy(), fwd, nthreads);
       if (fct!=Tfs(1))
         for (size_t i=0; i<N; ++i) res[i]*=fct;
       return res;
@@ -443,9 +453,7 @@ template<typename Tfs> class pocketfft_r
     template<typename Tfd> DUCC0_NOINLINE void exec_copyback(Tfd *in, Tfd *buf,
       Tfs fct, bool fwd, size_t nthreads=1) const
       {
-      static const auto tifd = tidx<Tfd *>();
-      auto res = static_cast<Tfd *>(plan->exec(tifd, in, buf,
-        buf+N*plan->needs_copy(), fwd, nthreads));
+      auto res = plan->exec(in, buf, buf+N*plan->needs_copy(), fwd, nthreads);
       if (res==in)
         {
         if (fct!=Tfs(1))
@@ -509,9 +517,7 @@ template<typename Tfs> class pocketfft_hartley
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
       size_t nthreads=1) const
       {
-      static const auto tifd = tidx<Tfd *>();
-      auto res = static_cast<Tfd *>(plan->exec(tifd,
-        in, buf, buf+N, true, nthreads));
+      auto res = plan->exec(in, buf, buf+N, true, nthreads);
       auto res2 = (res==buf) ? in : buf;
       res2[0] = fct*res[0];
       size_t i=1, i1=1, i2=N-1;
@@ -555,9 +561,7 @@ template<typename Tfs> class pocketfft_fht
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
       size_t nthreads=1) const
       {
-      static const auto tifd = tidx<Tfd *>();
-      auto res = static_cast<Tfd *>(plan->exec(tifd,
-        in, buf, buf+N, true, nthreads));
+      auto res = plan->exec(in, buf, buf+N, true, nthreads);
       auto res2 = (res==buf) ? in : buf;
       res2[0] = fct*res[0];
       size_t i=1, i1=1, i2=N-1;
@@ -602,7 +606,6 @@ template<typename Tfs> class pocketfft_fftw
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
       bool fwd, size_t nthreads=1) const
       {
-      static const auto tifd = tidx<Tfd *>();
       auto res = in;
       auto res2 = buf;
       if (!fwd) // go to FFTPACK halfcomplex order
@@ -618,8 +621,7 @@ template<typename Tfs> class pocketfft_fftw
           res2[i] = fct*res[i1];
         std::swap(res, res2);
         }
-      res = static_cast<Tfd *>(plan->exec(tifd,
-        res, res2, buf+N, fwd, nthreads));
+      res = plan->exec(res, res2, buf+N, fwd, nthreads);
       if (!fwd) return res;
 
       // go to FFTW halfcomplex order
@@ -685,9 +687,7 @@ template<typename T0> class T_dct1
       }
     template<typename T> DUCC0_NOINLINE void exec_copyback(T c[], T buf[], T0 fct, bool ortho,
       int /*type*/, bool /*cosine*/, size_t nthreads=1) const
-      {
-      exec(c, buf, fct, ortho, 1, true, nthreads);
-      }
+      { exec(c, buf, fct, ortho, 1, true, nthreads); }
     template<typename T> DUCC0_NOINLINE void exec(T c[], T0 fct, bool ortho,
       int /*type*/, bool /*cosine*/, size_t nthreads=1) const
       {
@@ -724,9 +724,7 @@ template<typename T0> class T_dst1
       }
     template<typename T> DUCC0_NOINLINE void exec_copyback(T c[], T buf[], T0 fct,
       bool /*ortho*/, int /*type*/, bool /*cosine*/, size_t nthreads=1) const
-      {
-      exec(c, buf, fct, true, 1, false, nthreads);
-      }
+      { exec(c, buf, fct, true, 1, false, nthreads); }
     template<typename T> DUCC0_NOINLINE void exec(T c[], T0 fct,
       bool /*ortho*/, int /*type*/, bool /*cosine*/, size_t nthreads) const
       {
@@ -819,9 +817,7 @@ template<typename T0> class T_dcst23
       }
     template<typename T> DUCC0_NOINLINE void exec_copyback(T c[], T buf[], T0 fct,
       bool ortho, int type, bool cosine, size_t nthreads=1) const
-      {
-      exec(c, buf, fct, ortho, type, cosine, nthreads);
-      }
+      { exec(c, buf, fct, ortho, type, cosine, nthreads); }
     template<typename T> DUCC0_NOINLINE void exec(T c[], T0 fct, bool ortho,
       int type, bool cosine, size_t nthreads=1) const
       {
