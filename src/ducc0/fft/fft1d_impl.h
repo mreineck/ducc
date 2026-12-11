@@ -908,11 +908,11 @@ template <typename Tfs> class cfftpblue: public cfftpass_impl<cfftpblue<Tfs>,Tfs
 
   public:
     cfftpblue(size_t l1_, size_t ido_, size_t ip_, const Troots<Tfs> &roots,
-      bool vectorize=false)
+      bool vectorize=false, bool multithreaded=false)
       : l1(l1_), ido(ido_), ip(ip_),
         // a vectorized sub-transform wants a length divisible by 16 (cfftp_soa)
         ip2(vectorize ? util1d::good_size_cmplx(ip*2-1, 16) : util1d::good_size_cmplx(ip*2-1)),
-        subplan(cfftpass<Tfs>::make_pass(ip2, vectorize)), wa((ip-1)*(ido-1)),
+        subplan(cfftpass<Tfs>::make_pass(ip2, vectorize, multithreaded)), wa((ip-1)*(ido-1)),
         bk(ip), bkf(ip2/2+1)
       {
       size_t N=ip*l1*ido;
@@ -1017,9 +1017,9 @@ template <typename Tfs> class cfftprader: public cfftpass_impl<cfftprader<Tfs>,T
 
   public:
     cfftprader(size_t l1_, size_t ido_, size_t ip_, const Troots<Tfs> &roots,
-      bool vectorize=false)
+      bool vectorize=false, bool multithreaded=false)
       : l1(l1_), ido(ido_), ip(ip_),
-        subplan(cfftpass<Tfs>::make_pass(ip-1, vectorize)), wa((ip-1)*(ido-1)),
+        subplan(cfftpass<Tfs>::make_pass(ip-1, vectorize, multithreaded)), wa((ip-1)*(ido-1)),
         cf(ip-1), gin(ip-1), gout(ip-1)
       {
       const size_t N=ip*l1*ido, n=ip-1;
@@ -1298,7 +1298,7 @@ template<size_t vl, typename Tfs> Tcpass<Tfs> make_soa(size_t ip, const Troots<T
 #endif
 
 template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
-  size_t ido, size_t ip, const Troots<Tfs> &roots, bool vectorize)
+  size_t ido, size_t ip, const Troots<Tfs> &roots, bool vectorize, bool multithreaded)
   {
   MR_assert(ip>=1, "no zero-sized FFTs");
   // do we have an 1D vectorizable FFT?
@@ -1347,8 +1347,8 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
         if ((ip<110) && (l1*ido>1))
           return make_shared<cfftpR<0,Tfs>>(l1, ido, roots, ip);
         if (((ip-1)%4==0) && (util1d::prime_factors(ip-1).back()<=13))
-          return make_shared<cfftprader<Tfs>>(l1, ido, ip, roots, vectorize);
-        return make_shared<cfftpblue<Tfs>>(l1, ido, ip, roots, vectorize);
+          return make_shared<cfftprader<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
+        return make_shared<cfftpblue<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
       }
     }
   else // more than one factor, need a multipass
@@ -1728,9 +1728,10 @@ template <typename Tfs> class rfftpblue: public rfftpass_impl<rfftpblue<Tfs>,Tfs
       }
 
   public:
-    rfftpblue(size_t l1_, size_t ido_, size_t ip_, const Troots<Tfs> &roots, bool vectorize=false)
+    rfftpblue(size_t l1_, size_t ido_, size_t ip_, const Troots<Tfs> &roots,
+      bool vectorize=false, bool multithreaded=false)
       : l1(l1_), ido(ido_), ip(ip_), wa((ip-1)*(ido-1)),
-        cplan(cfftpass<Tfs>::make_pass(1,1,ip,roots,vectorize))
+        cplan(cfftpass<Tfs>::make_pass(1,1,ip,roots,vectorize,multithreaded))
       {
       MR_assert(ip&1, "Bluestein length must be odd");
       MR_assert(ido&1, "ido must be odd");
@@ -2014,8 +2015,9 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
       return true;
       }
 
-    rfftp_complexify(size_t N_, const Troots<Tfs> &roots, bool vectorize=false)
-      : N(N_), pass(cfftpass<Tfs>::make_pass(N/2, vectorize)), tw(N/4+1)
+    rfftp_complexify(size_t N_, const Troots<Tfs> &roots, bool vectorize=false,
+      bool multithreaded=false)
+      : N(N_), pass(cfftpass<Tfs>::make_pass(N/2, vectorize, multithreaded)), tw(N/4+1)
       {
       size_t rfct = roots->size()/N;
       MR_assert(roots->size()==N*rfct, "mismatch");
@@ -2035,14 +2037,14 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
 } // unnamed namespace
 
 template<typename Tfs> Trpass<Tfs> rfftpass<Tfs>::make_pass(size_t l1,
-  size_t ido, size_t ip, const Troots<Tfs> &roots, bool vectorize)
+  size_t ido, size_t ip, const Troots<Tfs> &roots, bool vectorize, bool multithreaded)
   {
   MR_assert(ip>=1, "no zero-sized FFTs");
   if (ip==1) return make_shared<rfftp1<Tfs>>();
   // a single transform of even length is fastest via the SIMD complex plan of
   // half the length (measured: from 4 SIMD widths on; slower below)
   if (vectorize && (l1==1) && (ido==1) && (ip>=4*fft1d_max_simdlen<Tfs>) && ((ip&1)==0))
-    return make_shared<rfftp_complexify<Tfs>>(ip, roots, vectorize);
+    return make_shared<rfftp_complexify<Tfs>>(ip, roots, vectorize, multithreaded);
   if ((ip>1000) && ((ip&1)==0))  // use complex transform
     {
     bool doit = vectorize&&((ip&7)==0);  // vecpass might be beneficial
@@ -2055,7 +2057,7 @@ template<typename Tfs> Trpass<Tfs> rfftpass<Tfs>::make_pass(size_t l1,
         if (factor>5) { doit=true; break; }
       }
     if (doit)
-      return make_shared<rfftp_complexify<Tfs>>(ip, roots, vectorize);
+      return make_shared<rfftp_complexify<Tfs>>(ip, roots, vectorize, multithreaded);
     }
   auto factors=rfftpass<Tfs>::factorize(ip);
   if (factors.size()==1)
@@ -2074,7 +2076,7 @@ template<typename Tfs> Trpass<Tfs> rfftpass<Tfs>::make_pass(size_t l1,
         if (ip<135)
           return make_shared<rfftpR<0,Tfs>>(l1, ido, roots, ip);
         else
-          return make_shared<rfftpblue<Tfs>>(l1, ido, ip, roots, vectorize);
+          return make_shared<rfftpblue<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
       }
     }
   else // more than one factor, need a multipass
