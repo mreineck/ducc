@@ -1070,6 +1070,7 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
 
     const size_t l1, ido;
     size_t ip;
+    size_t ist, ism;  // input strides of transform t and element m (see for_groups())
     vector<Tcpass<Tfs>> passes;
     size_t bufsz;
     bool need_cpy, planar;  // planar: all passes can work on re/im planes
@@ -1098,187 +1099,119 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
       return v.template special_mul<fwd>((*myroots)[rfct*m*i]);
       }
 
-// FIXME split into sub-functions. This is too long!
-    template<bool fwd, typename T> Cmplx<T> *exec_(Cmplx<T> *cc, Cmplx<T> *ch,
+    // a single transform (l1==ido==1)
+    template<bool fwd, typename T> Cmplx<T> *exec_single(Cmplx<T> *cc, Cmplx<T> *ch,
       Cmplx<T> *buf, size_t nthreads) const
       {
+      if constexpr (is_same_v<T,Tfs>)
+        if (planar)  // scalar data: run the passes on real and imaginary planes
+          {
+          // (the first pass reads interleaved input, the last writes interleaved output)
+          Tfs *pin=reinterpret_cast<Tfs *>(cc), *pout=reinterpret_cast<Tfs *>(ch);
+          for (size_t n=0; n<passes.size(); ++n)
+            {
+            passes[n]->exec_planar(pin, pout, fwd, n==0, n+1==passes.size());
+            swap(pin, pout);
+            }
+          return reinterpret_cast<Cmplx<T> *>(pin);
+          }
+      // With an odd number of codelet passes the result would end up in ch;
+      // the first pass can run in place on SIMD data (requested by cc==ch),
+      // which is faster and leaves the result in cc.
+      bool first_inplace = planar && (passes.size()&1) && (passes.size()>1) && (!is_same_v<T,Tfs>);
+      return run_passes(cc, ch, buf, fwd, nthreads, first_inplace);
+      }
+
+    /* The l1*ido>1 case: ntrans=l1*ido independent transforms of length ip
+       (one of l1 and ido is 1). Element m of transform t is read from
+       cc[t*ist+m*ism] and, multiplied by its twiddle factor, written to
+       out[t+m*ntrans]: for ido==1 a transposition into ch, for l1==1 in place
+       (the twiddle index is t%ido, i.e. 0 for ido==1).
+       for_groups() runs body(t0, nt, work, tmp, wbuf) for groups of G
+       transforms t0..t0+nt-1 on nthreads threads; each thread has its own
+       scratch space: work (nslots*ip values), tmp (ip) and wbuf (the passes'
+       buffer). */
+    size_t tw_index(size_t t) const { return (ido==1) ? 0 : t; }
+
+    template<typename Tw, typename F> void for_groups(size_t G, size_t nslots,
+      size_t nthreads, F &&body) const
+      {
+      const size_t ntrans = l1*ido;
+      execStatic((ntrans+G-1)/G, nthreads, 0, [&](auto &sched)
+        {
+        aligned_array<Tw> tbuf((nslots+1)*ip+32+bufsz);
+        Tw *work=tbuf.data(), *tmp=work+nslots*ip+16, *wbuf=tmp+ip+16;
+        while (auto rng=sched.getNext())
+          for (auto g=rng.lo; g<rng.hi; ++g)
+            body(g*G, min(G, ntrans-g*G), work, tmp, wbuf);
+        });
+      }
+
+    // scalar data, SIMD available: the transforms of a group go into SIMD lanes
+    template<bool fwd, typename Tfv> Tcs *exec_many_simd(Tcs *cc, Tcs *ch, size_t nthreads) const
+      {
+      using Tcv = Cmplx<Tfv>;
+      constexpr size_t vlen = Tfv::size();
+      const size_t ntrans = l1*ido;
+      Tcs *out = (ido==1) ? ch : cc;
+      for_groups<Tcv>(vlen, 1, nthreads, [&](size_t t0, size_t nt, Tcv *work, Tcv *tmp, Tcv *wbuf)
+        {
+        for (size_t m=0; m<ip; ++m)
+          for (size_t n=0; n<vlen; ++n)
+            {
+            const auto &v = cc[min(t0+n, ntrans-1)*ist+m*ism];  // fill unused lanes
+            work[m].r[n] = v.r;
+            work[m].i[n] = v.i;
+            }
+        auto res = run_passes(work, tmp, wbuf, fwd);
+        for (size_t m=0; m<ip; ++m)
+          for (size_t n=0; n<nt; ++n)
+            out[t0+n+m*ntrans] = twiddle<fwd>(Tcs(res[m].r[n], res[m].i[n]), m, tw_index(t0+n));
+        });
+      return out;
+      }
+
+    // data that is already SIMD (or no SIMD available): groups of bunchsize transforms
+    template<bool fwd, typename T> Cmplx<T> *exec_many_scalar(Cmplx<T> *cc, Cmplx<T> *ch, size_t nthreads) const
+      {
       using Tc = Cmplx<T>;
-      if ((l1==1) && (ido==1)) // a single transform
+      const size_t ntrans = l1*ido;
+      Tc *out = (ido==1) ? ch : cc;
+      for_groups<Tc>(bunchsize, bunchsize, nthreads, [&](size_t t0, size_t nt, Tc *work, Tc *tmp, Tc *wbuf)
         {
-        if constexpr (is_same_v<T,Tfs>)
-          if (planar)  // scalar data: run the passes on real and imaginary planes
-            {
-            // (the first pass reads interleaved input, the last writes interleaved output)
-            Tfs *pin=reinterpret_cast<Tfs *>(cc), *pout=reinterpret_cast<Tfs *>(ch);
-            for (size_t n=0; n<passes.size(); ++n)
-              {
-              passes[n]->exec_planar(pin, pout, fwd, n==0, n+1==passes.size());
-              swap(pin, pout);
-              }
-            return reinterpret_cast<Tc *>(pin);
-            }
-        // With an odd number of codelet passes the result would end up in ch;
-        // the first pass can run in place on SIMD data (requested by cc==ch),
-        // which is faster and leaves the result in cc.
-        bool first_inplace = planar && (passes.size()&1) && (passes.size()>1) && (!is_same_v<T,Tfs>);
-        return run_passes(cc, ch, buf, fwd, nthreads, first_inplace);
-        }
+        for (size_t m=0; m<ip; ++m)
+          for (size_t n=0; n<nt; ++n)
+            work[n*ip+m] = cc[(t0+n)*ist+m*ism];
+        for (size_t n=0; n<nt; ++n)
+          {
+          auto res = run_passes(work+n*ip, tmp, wbuf, fwd);
+          // (if res==work+n*ip, this works in place)
+          for (size_t m=0; m<ip; ++m)
+            work[n*ip+m] = twiddle<fwd>(res[m], m, tw_index(t0+n));
+          }
+        for (size_t m=0; m<ip; ++m)
+          for (size_t n=0; n<nt; ++n)
+            out[t0+n+m*ntrans] = work[n*ip+m];
+        });
+      return out;
+      }
+
+    template<bool fwd, typename T> Cmplx<T> *exec_(Cmplx<T> *cc, Cmplx<T> *ch,
+      Cmplx<T> * buf, size_t nthreads) const
+      {
+      if ((l1==1) && (ido==1))
+        return exec_single<fwd>(cc, ch, buf, nthreads);
+      if constexpr (is_same_v<T,Tfs> && simd_exists<Tfs, fft1d_max_simdlen<Tfs>>)
+        return exec_many_simd<fwd, typename simd_select<Tfs, fft1d_max_simdlen<Tfs>>::type>(cc, ch, nthreads);
       else
-        {
-        if constexpr(is_same<T,Tfs>::value && simd_exists<Tfs, fft1d_max_simdlen<Tfs>>) // we can vectorize!
-          {
-          using Tfv = typename simd_select<Tfs, fft1d_max_simdlen<Tfs>>::type;
-          using Tcv = Cmplx<Tfv>;
-          constexpr size_t vlen = Tfv::size();
-          size_t nvtrans = (l1*ido + vlen-1)/vlen;
-
-          if (ido==1)
-            {
-            auto CH = [ch,this](size_t b, size_t c) -> Tc&
-              { return ch[b+l1*c]; };
-            auto CC = [cc,this](size_t b, size_t c) -> Tc&
-              { return cc[b+ip*c]; };
-
-            execStatic(nvtrans, nthreads, 0, [&](auto &sched)
-              {
-              aligned_array<Tcv> tbuf(2*ip+32+bufsize());
-              auto cc2 = tbuf.data();
-              auto ch2 = tbuf.data()+ip+16;
-              auto buf2 = tbuf.data()+2*ip+32;
-
-              while (auto rng=sched.getNext())
-                for(auto itrans=rng.lo; itrans<rng.hi; ++itrans)
-                  {
-                  for (size_t n=0; n<vlen; ++n)
-                    for (size_t m=0; m<ip; ++m)
-                      {
-                      size_t k = min(l1-1, itrans*vlen+n);
-                      cc2[m].r[n] = CC(m,k).r;
-                      cc2[m].i[n] = CC(m,k).i;
-                      }
-
-                  auto p1 = run_passes(cc2, ch2, buf2, fwd);
-
-                  for (size_t m=0; m<ip; ++m)
-                    for (size_t n=0; n<vlen; ++n)
-                      {
-                      auto k = min(l1-1, itrans*vlen+n);
-                      CH(k,m) = { p1[m].r[n], p1[m].i[n] };
-                      }
-                  }
-              });
-            return ch;
-            }
-
-          if (l1==1)
-            {
-            auto CC = [cc,this](size_t a, size_t b) -> Tc&
-              { return cc[a+ido*b]; };
-
-            execStatic(nvtrans, nthreads, 0, [&](auto &sched)
-              {
-              aligned_array<Tcv> tbuf(2*ip+32+bufsize());
-              auto cc2 = tbuf.data();
-              auto ch2 = tbuf.data()+ip+16;
-              auto buf2 = tbuf.data()+2*ip+32;
-
-              while (auto rng=sched.getNext())
-                for(auto itrans=rng.lo; itrans<rng.hi; ++itrans)
-                  {
-                  for (size_t m=0; m<ip; ++m)
-                    for (size_t n=0; n<vlen; ++n)
-                      {
-                      size_t i = min(ido-1, itrans*vlen+n);
-                      cc2[m].r[n] = CC(i,m).r;
-                      cc2[m].i[n] = CC(i,m).i;
-                      }
-
-                  auto p1 = run_passes(cc2, ch2, buf2, fwd);
-
-                  for (size_t m=0; m<ip; ++m)
-                    for (size_t n=0; n<vlen; ++n)
-                      {
-                      auto i = itrans*vlen+n;
-                      if (i >= ido) break;
-                      CC(i,m) = twiddle<fwd>(Tcs(p1[m].r[n], p1[m].i[n]), m, i);
-                      }
-                  }
-              });
-            return cc;
-            }
-
-MR_fail("must not get here");
-          }
-        else
-          {
-          if (ido==1)
-            {
-// parallelize here!
-            for (size_t n=0; n<l1; ++n)
-              {
-              auto res = run_passes(&cc[n*ip], ch, buf, fwd);
-              if (res != &cc[n*ip])
-                copy(res, res+ip, cc+n*ip);
-              }
-            // transpose
-            size_t nbunch = (l1*ido + bunchsize-1)/bunchsize;
-// parallelize here!
-            for (size_t ibunch=0; ibunch<nbunch; ++ibunch)
-              {
-              size_t ntrans = min(bunchsize, l1-ibunch*bunchsize);
-              for (size_t m=0; m<ip; ++m)
-                for (size_t n=0; n<ntrans; ++n)
-                  {
-                  size_t itrans = ibunch*bunchsize + n;
-                  ch[itrans+m*l1] = cc[m+itrans*ip];
-                  }
-              }
-            return ch;
-            }
-          if (l1==1)
-            {
-            auto cc2 = buf;
-            auto ch2 = buf+bunchsize*ip;
-            auto buf2 = buf+(bunchsize+1)*ip;
-            size_t nbunch = (ido + bunchsize-1)/bunchsize;
-
-            auto CC = [cc,this](size_t a, size_t b) -> Tc&
-              { return cc[a+ido*b]; };
-
-// parallelize here!
-             for (size_t ibunch=0; ibunch<nbunch; ++ibunch)
-              {
-              size_t ntrans = min(bunchsize, ido-ibunch*bunchsize);
-
-              for (size_t m=0; m<ip; ++m)
-                for (size_t n=0; n<ntrans; ++n)
-                  cc2[m+n*ip] = CC(n+ibunch*bunchsize,m);
-
-              for (size_t n=0; n<ntrans; ++n)
-                {
-                auto i = n+ibunch*bunchsize;
-                auto res = run_passes(&cc2[n*ip], ch2, buf2, fwd);
-                // (if res==&cc2[n*ip], this works in place)
-                for (size_t m=0; m<ip; ++m)
-                  cc2[n*ip+m] = twiddle<fwd>(res[m], m, i);
-                }
-              for (size_t m=0; m<ip; ++m)
-                for (size_t n=0; n<ntrans; ++n)
-                  CC(n+ibunch*bunchsize, m) = cc2[m+n*ip];
-              }
-            return cc;
-            }
-
-MR_fail("must not get here");
-          }
-        }
+        return exec_many_scalar<fwd>(cc, ch, nthreads);
       }
 
   public:
     cfft_multipass(size_t l1_, size_t ido_, size_t ip_,
       const Troots<Tfs> &roots, bool /*vectorize*/=false)
-      : l1(l1_), ido(ido_), ip(ip_), bufsz(0), need_cpy(false),
-        myroots(roots)
+      : l1(l1_), ido(ido_), ip(ip_), ist((ido==1) ? ip : 1), ism((ido==1) ? 1 : ido),
+        bufsz(0), need_cpy(false), myroots(roots)
       {
       size_t N=ip*l1*ido;
       rfct = roots->size()/N;
@@ -1313,11 +1246,11 @@ MR_fail("must not get here");
         need_cpy |= pass->needs_copy();
         planar &= pass->planar();
         }
+      // several transforms: they use their own (per-thread) scratch space, not
+      // buf; for ido==1 the result goes to ch
+      MR_assert((l1==1) || (ido==1), "cfft_multipass: l1 or ido must be 1");
       if ((l1!=1)||(ido!=1))
-        {
         need_cpy=true;
-        bufsz += (bunchsize+1)*ip;
-        }
       }
 
     virtual size_t bufsize() const { return bufsz; }
