@@ -1315,7 +1315,7 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
   size_t ido, size_t ip, const Troots<Tfs> &roots, bool vectorize, bool multithreaded)
   {
   MR_assert(ip>=1, "no zero-sized FFTs");
-  if (vectorize && (l1==1) && (ido==1))  // a single transform
+  if (vectorize && (l1==1) && (ido==1))  // a single transform of scalar data
     {
     // long ones in four steps: with several threads (the other plans use
     // only one); on one thread only for lengths not divisible by 16 (Zen 4:
@@ -1343,36 +1343,32 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
     }
 
   if (ip==1) return make_shared<cfftp1<Tfs>>();
-  auto factors=cfftpass<Tfs>::factorize(ip);
-  if (factors.size()==1)
-    {
-    switch(ip)
-      {
-      case  2: return make_shared<cfftpR< 2,Tfs>>(l1, ido, roots);
-      case  3: return make_shared<cfftpR< 3,Tfs>>(l1, ido, roots);
-      case  4: return make_shared<cfftpR< 4,Tfs>>(l1, ido, roots);
-      case  5: return make_shared<cfftpR< 5,Tfs>>(l1, ido, roots);
-      case  7: return make_shared<cfftpR< 7,Tfs>>(l1, ido, roots);
-      case  8: return make_shared<cfftpR< 8,Tfs>>(l1, ido, roots);
-      case  9: return make_shared<cfftpR< 9,Tfs>>(l1, ido, roots);
-      case 11: return make_shared<cfftpR<11,Tfs>>(l1, ido, roots);
-      case 13: return make_shared<cfftpR<13,Tfs>>(l1, ido, roots);
-      default:
-        /* Primes up to about 100 inside a composite length: the generic
-           O(ip^2) pass is fastest (it vectorizes along ido). A prime as the
-           whole transform, or a larger prime factor: convolution algorithms.
-           Rader needs FFTs of length ip-1; it wins when these need only
-           codelet passes and can use SIMD lanes (ip-1 divisible by 4),
-           otherwise Bluestein's padded power-of-two-like length is faster. */
-        if ((ip<110) && (l1*ido>1))
-          return make_shared<cfftpR<0,Tfs>>(l1, ido, roots, ip);
-        if (((ip-1)%4==0) && (util1d::prime_factors(ip-1).back()<=13))
-          return make_shared<cfftprader<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
-        return make_shared<cfftpblue<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
-      }
-    }
-  else // more than one factor, need a multipass
+  if (cfftpass<Tfs>::factorize(ip).size()>1)  // several factors: one pass each
     return make_shared<cfft_multipass<Tfs>>(l1, ido, ip, roots, vectorize);
+  switch(ip)  // a prime or a codelet radix
+    {
+    case  2: return make_shared<cfftpR< 2,Tfs>>(l1, ido, roots);
+    case  3: return make_shared<cfftpR< 3,Tfs>>(l1, ido, roots);
+    case  4: return make_shared<cfftpR< 4,Tfs>>(l1, ido, roots);
+    case  5: return make_shared<cfftpR< 5,Tfs>>(l1, ido, roots);
+    case  7: return make_shared<cfftpR< 7,Tfs>>(l1, ido, roots);
+    case  8: return make_shared<cfftpR< 8,Tfs>>(l1, ido, roots);
+    case  9: return make_shared<cfftpR< 9,Tfs>>(l1, ido, roots);
+    case 11: return make_shared<cfftpR<11,Tfs>>(l1, ido, roots);
+    case 13: return make_shared<cfftpR<13,Tfs>>(l1, ido, roots);
+    }
+  /* Primes up to about 100 inside a composite length: the generic O(ip^2)
+     pass is fastest (it vectorizes along ido). A prime as the whole
+     transform, or a larger prime factor: convolution algorithms, which plan
+     their sub-transforms with make_pass. Rader needs FFTs of length ip-1; it
+     wins when these need only codelet passes and can use SIMD lanes (ip-1
+     divisible by 4), otherwise Bluestein's padded power-of-two-like length
+     is faster. */
+  if ((ip<110) && (l1*ido>1))
+    return make_shared<cfftpR<0,Tfs>>(l1, ido, roots, ip);
+  if (((ip-1)%4==0) && (util1d::prime_factors(ip-1).back()<=13))
+    return make_shared<cfftprader<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
+  return make_shared<cfftpblue<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
   }
 
 namespace {
@@ -2061,47 +2057,36 @@ template<typename Tfs> Trpass<Tfs> rfftpass<Tfs>::make_pass(size_t l1,
   size_t ido, size_t ip, const Troots<Tfs> &roots, bool vectorize, bool multithreaded)
   {
   MR_assert(ip>=1, "no zero-sized FFTs");
-  if (ip==1) return make_shared<rfftp1<Tfs>>();
-  // a single transform of even length is fastest via the SIMD complex plan of
-  // half the length (measured: from 4 SIMD widths on; slower below)
-  if (vectorize && (l1==1) && (ido==1) && (ip>=4*fft1d_max_simdlen<Tfs>) && ((ip&1)==0))
-    return make_shared<rfftp_complexify<Tfs>>(ip, roots, vectorize, multithreaded);
-  if ((ip>1000) && ((ip&1)==0))  // use complex transform
+  auto factors=rfftpass<Tfs>::factorize(ip);
+  if ((l1==1) && (ido==1) && ((ip&1)==0))  // a single transform of even length
     {
-    bool doit = vectorize&&((ip&7)==0);  // vecpass might be beneficial
-    doit |= ip>10000;  // complex multipass might be beneficial
-    if (!doit)
-      {
-      auto factors = rfftpass<Tfs>::factorize(ip);
-      for (auto factor: factors)
-        // complex Bluestein or larger prime factor functions might be beneficial
-        if (factor>5) { doit=true; break; }
-      }
-    if (doit)
+    /* via the complex transform of half the length (rfftp_complexify), which
+       gets the complex plans (SoA, four steps, threads): with vectorize from
+       4 SIMD widths on (measured: slower below), otherwise if it is long or
+       has factors the real passes lack (complex multipass, Bluestein) */
+    if (vectorize ? (ip>=4*fft1d_max_simdlen<Tfs>)
+                  : ((ip>1000) && ((ip>10000) || (*max_element(factors.begin(), factors.end())>5))))
       return make_shared<rfftp_complexify<Tfs>>(ip, roots, vectorize, multithreaded);
     }
-  auto factors=rfftpass<Tfs>::factorize(ip);
-  if (factors.size()==1)
-    {
-    switch(ip)
-      {
-      case  2: return make_shared<rfftpR< 2,Tfs>>(l1, ido, roots);
-      case  3: return make_shared<rfftpR< 3,Tfs>>(l1, ido, roots);
-      case  4: return make_shared<rfftpR< 4,Tfs>>(l1, ido, roots);
-      case  5: return make_shared<rfftpR< 5,Tfs>>(l1, ido, roots);
-      case  7: return make_shared<rfftpR< 7,Tfs>>(l1, ido, roots);
-      case  9: return make_shared<rfftpR< 9,Tfs>>(l1, ido, roots);
-      case 11: return make_shared<rfftpR<11,Tfs>>(l1, ido, roots);
-      case 13: return make_shared<rfftpR<13,Tfs>>(l1, ido, roots);
-      default:
-        if (ip<135)
-          return make_shared<rfftpR<0,Tfs>>(l1, ido, roots, ip);
-        else
-          return make_shared<rfftpblue<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
-      }
-    }
-  else // more than one factor, need a multipass
+
+  if (ip==1) return make_shared<rfftp1<Tfs>>();
+  if (factors.size()>1)  // several factors: one pass each
     return make_shared<rfft_multipass<Tfs>>(l1, ido, ip, roots, vectorize);
+  switch(ip)  // a prime or a codelet radix
+    {
+    case  2: return make_shared<rfftpR< 2,Tfs>>(l1, ido, roots);
+    case  3: return make_shared<rfftpR< 3,Tfs>>(l1, ido, roots);
+    case  4: return make_shared<rfftpR< 4,Tfs>>(l1, ido, roots);
+    case  5: return make_shared<rfftpR< 5,Tfs>>(l1, ido, roots);
+    case  7: return make_shared<rfftpR< 7,Tfs>>(l1, ido, roots);
+    case  9: return make_shared<rfftpR< 9,Tfs>>(l1, ido, roots);
+    case 11: return make_shared<rfftpR<11,Tfs>>(l1, ido, roots);
+    case 13: return make_shared<rfftpR<13,Tfs>>(l1, ido, roots);
+    }
+  // other primes: the generic pass, from 135 on Bluestein (via a complex plan)
+  if (ip<135)
+    return make_shared<rfftpR<0,Tfs>>(l1, ido, roots, ip);
+  return make_shared<rfftpblue<Tfs>>(l1, ido, ip, roots, vectorize, multithreaded);
   }
 
 }}
