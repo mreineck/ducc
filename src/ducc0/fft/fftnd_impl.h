@@ -61,6 +61,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstdlib>
 #include <stdexcept>
 #include <memory>
+#include <tuple>
 #include <vector>
 #include <complex>
 #include <algorithm>
@@ -718,6 +719,26 @@ template<typename Titer, typename T, typename T2, typename T0, typename Tplan, t
   }
 
 
+/* How to walk the lines along axis, each of len elements of elbytes bytes,
+   with linebytes of buffer per line and bufbytes for the plan: SIMD over
+   n_simul lines, n_bunch of them gathered at once (a multiple of n_simul).
+   Contiguous lines: SIMD over only as many as fit into L2 (a line too long
+   for L2 alone: one at a time, on the vectorised plan). Strided lines: always
+   SIMD over lines, also long ones (one at a time, they were up to 1.8x
+   slower, at a critical stride up to 6.5x). rowwise: contiguous lines one at
+   a time in any case. */
+template<typename T0, typename Tin, typename Tout> pair<size_t,size_t> line_groups(
+  const cfmav<Tin> &in, const vfmav<Tout> &out, size_t axis, size_t len,
+  size_t elbytes, size_t linebytes, size_t bufbytes, bool rowwise, bool multithreaded)
+  {
+  bool nostride = (in.stride(axis)==1) && (out.stride(axis)==1);
+  if (nostride && rowwise) return {1, 1};
+  size_t n_simul = fft1d_max_simdlen<T0>;
+  if (nostride)
+    while ((n_simul>1) && (n_simul*linebytes+bufbytes>cache_info().l2)) n_simul /= 2;
+  return {n_simul, lines_per_bunch<T0>(in, out, axis, len, elbytes, n_simul, multithreaded)};
+  }
+
 /* The transforms along axis of in, written to out: SIMD groups of lines on
    plan, single lines on vplan. A 1-D array (one transform) runs it on nthreads
    threads; otherwise the lines are spread over the threads. */
@@ -733,27 +754,15 @@ DUCC0_NOINLINE void general_axis(const cfmav<T> &in, const vfmav<T> &out,
     constexpr size_t nmax = 64;
     multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
 
-    bool nostride = (in.stride(axis)==1) && (out.stride(axis)==1);
-    const size_t l2cache=cache_info().l2;
-
-    // n_simul: SIMD width, n_bunch: lines gathered at once (a multiple of it).
-    // Contiguous lines: SIMD over only as many as fit into L2 (a line too
-    // long for L2 alone: one at a time, in place, on the vectorised plan).
-    // Strided lines: always SIMD over lines, also long ones (one at a time,
-    // they were up to 1.8x slower, at a critical stride up to 6.5x).
-    auto wss = [&](size_t vl) { return sizeof(T)*(2*len*vl + plan.bufsize()); };
-    size_t n_simul = vlen;
-    if (nostride)
-      while ((n_simul>1) && (wss(n_simul)>l2cache)) n_simul /= 2;
-    size_t n_bunch = lines_per_bunch<T0>(in, out, axis, len, sizeof(T), n_simul, sched.num_threads()>1);
-
     // Contiguous complex lines whose plan prefers it (cfftpass::rowwise) are
-    // transformed in place one at a time: faster than SIMD over lines, which
-    // needs register transposes here.
-    if constexpr (is_same_v<T,Cmplx<T0>>)
-      if (nostride && vplan.rowwise())
-        n_simul = n_bunch = 1;
-    bool inplace = nostride && (n_bunch==1);
+    // transformed one at a time: faster than SIMD over lines, which needs
+    // register transposes here. Single contiguous lines: in place.
+    bool rowwise = false;
+    if constexpr (is_same_v<T,Cmplx<T0>>) rowwise = vplan.rowwise();
+    size_t n_simul, n_bunch;  // (no structured binding: C++17 lambdas cannot capture it)
+    tie(n_simul, n_bunch) = line_groups<T0>(in, out, axis, len, sizeof(T),
+      2*len*sizeof(T), plan.bufsize()*sizeof(T), rowwise, sched.num_threads()>1);
+    bool inplace = (in.stride(axis)==1) && (out.stride(axis)==1) && (n_bunch==1);
     MR_assert(n_bunch<=nmax, "must not happen");
     TmpStorage<T,T0> storage(in.size()/len, len, max(plan.bufsize(),vplan.bufsize()), (n_bunch+vlen-1)/vlen, inplace);
 
@@ -1049,17 +1058,15 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
     return;
     }
   size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
-  // contiguous lines whose SIMD group does not fit into L2: one at a time on
-  // the vectorised plan, splan (strided lines that long are still faster SIMD
-  // over lines, unlike in general_nd)
-  bool single = (in.stride(axis)==1) && (out.stride(axis)==1)
-    && (sizeof(T)*(fft1d_max_simdlen<T>*blen + plan->bufsize()) > cache_info().l2);
-  auto splan = single ? get_plan<pocketfft_r<T>>(len, true) : plan;
+  // the lines are walked as in general_axis: single lines on the vectorised plan
+  auto splan = (in.ndim()==1) ? plan : get_plan<pocketfft_r<T>>(len, true);
   auto work = [&](Scheduler &sched) {
     constexpr auto vlen = fft1d_max_simdlen<T>;
-    size_t n_simul = single ? 1 : vlen;
-    size_t n_bunch = single ? 1 : lines_per_bunch<T>(in, out, axis, len, sizeof(T), vlen, sched.num_threads()>1);
-    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, splan->bufsize(), (n_bunch+vlen-1)/vlen, false);
+    size_t n_simul, n_bunch;
+    tie(n_simul, n_bunch) = line_groups<T>(in, out, axis, len, sizeof(T), blen*sizeof(T),
+      plan->bufsize()*sizeof(T), splan->rowwise(), sched.num_threads()>1);
+    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, max(plan->bufsize(), splan->bufsize()),
+      (n_bunch+vlen-1)/vlen, false);
     multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());
     walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
       {

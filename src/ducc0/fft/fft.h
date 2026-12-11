@@ -283,6 +283,8 @@ template <typename Tfs> class rfftpass
     // whole transforms of scalar data in numpy layout (N/2+1 complex values),
     // out of place or in place, scaled by fct; conj: of the conjugate result
     // resp. input. false if the pass cannot do it.
+    // as cfftpass::rowwise
+    virtual bool rowwise() const { return false; }
     virtual bool exec_r2c(const Tfs * /*in*/, Cmplx<Tfs> * /*out*/, Tfs /*fct*/,
       bool /*conj*/, size_t /*nthreads*/) const
       { return false; }
@@ -448,6 +450,7 @@ template<typename Tfs> class pocketfft_r
     explicit pocketfft_r(size_t n, bool vectorize=false, bool multithreaded=false)
       : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
     size_t length() const { return N; }
+    bool rowwise() const { return plan->rowwise(); }
     size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,

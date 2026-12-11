@@ -2046,6 +2046,7 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
         tw[i] = (*roots)[rfct*i].conj();
       }
 
+    virtual bool rowwise() const { return pass->rowwise(); }
     virtual size_t bufsize() const { return 2*pass->bufsize(); }
     virtual bool needs_copy() const { return true; }
     virtual size_t footprint() const

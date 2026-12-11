@@ -78,9 +78,13 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   N-D lines of 14 1000 1022 1024 2048 20000
                            real passes (1000, 1024, 2048, 14), complexify
                            without SIMD (1022 has factor 73, 20000 > 10000)
-  (2, 20000) axis 1        r2c/c2r: contiguous lines one at a time on the
-                           vectorize=true plan if a SIMD group of them exceeds
-                           L2 (e.g. 1 MB with AVX2/AVX-512)
+  (2, 20000), (2, 300000) axis 1
+                           r2c/c2r, contiguous lines (line_groups, as in
+                           general_axis): one at a time on the vectorize=true
+                           plan, which is rowwise (rfftp_complexify of a SoA
+                           plan); lines whose plan is not rowwise: SIMD over
+                           fewer lines if a full group exceeds L2, one at a
+                           time if even two do
   (20, 256) axis 0, complex side contiguous along the axis
                            long double (vl=1): bunches of single lines at a
                            critical stride, never repacked in the array
@@ -317,7 +321,7 @@ def test_r2c_c2r_1d_threads(dtype):
 
 
 @pmp("shape, axis", [((3, 14), 1), ((3, 1000), 1), ((3, 1022), 1), ((3, 1024), 1),
-                     ((3, 2048), 1), ((2, 20000), 1), ((1000, 3), 0), ((17, 5), 0),
+                     ((3, 2048), 1), ((2, 20000), 1), ((2, 300000), 1), ((1000, 3), 0), ((17, 5), 0),
                      ((20, 256), 0)])
 @pmp("dtype", dtypes)
 def test_r2c_c2r_nd(shape, axis, dtype):
