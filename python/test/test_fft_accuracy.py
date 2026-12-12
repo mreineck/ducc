@@ -48,9 +48,12 @@ Complex, single contiguous 1-D transforms (plan with vectorize=true):
                            SoA plan at half / quarter width (N%vl != 0)
   34 (2*17) 76 (4*19) 184 (8*23) 1808 (16*113) 2032 (16*127)
                            SoA plan whose inner length M is a Rader/Bluestein prime
-Long 1-D transforms (fftnd_impl.h c2c, Bailey's 2-D route):
-  177147 (3^11), 354294    N>=131072 and N%16 != 0, one thread
+Four-step plan cfftp_fourstep (make_pass, vectorize, N>=131072, with several
+threads or N%16 != 0, split N=n1*n2 with 16<=n1<=n2; steps via general_axis):
+  177147 (3^11), 354294    N%16 != 0, one thread (contiguous and strided)
   131072, 10^6             with several threads
+  131221, 65539 (primes)   as the sub-plan of Rader (131220 = 4*3^8*5, N%16 != 0)
+                           resp., with threads, of Bluestein (length 131712)
 N-D (general_nd):
   (1, 531441) f64, (1, 1594323) f32
                            cfft_multipass split into two nested passes (>8 MB)
@@ -70,10 +73,7 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   323 19043 (137*139)      generic radix / rfftpblue with ido > 1
   15 105 3125 15015        real multipass
   2^20, nthreads 4         1-D r2c/c2r with threads: its complex FFT of length
-                           2^19 is a cfft_multipass split into two nested
-                           passes (> 8 MB) for long double, whose groups of
-                           transforms run on several threads (f64/f32 reach
-                           this only for N > vl*2^20 / vl*2^21: too large here)
+                           2^19 is a four-step plan
   N-D lines of 14 1000 1022 1024 2048 20000
                            real passes (1000, 1024, 2048, 14), complexify
                            without SIMD (1022 has factor 73, 20000 > 10000)
@@ -210,13 +210,19 @@ def test_c2c_1d(n, dtype):
     check(out, refb, dtype, n, f"c2c strided {n}")
 
 
-@pmp("n, nthreads", [(177147, 1), (354294, 1), (2**17, 2), (10**6, 4)])
+@pmp("n, nthreads", [(177147, 1), (354294, 1), (2**17, 2), (10**6, 4),
+                     (131221, 1), (131221, 4), (65539, 4)])
 @pmp("dtype", [np.float32, np.float64])
-def test_c2c_1d_bailey(n, nthreads, dtype):
+def test_c2c_1d_fourstep(n, nthreads, dtype):
     x = crand(n, dtype, n)
-    check(fft.c2c(x, forward=True, nthreads=nthreads), ref_dft(x, True), dtype, n, f"Bailey fwd {n}")
+    reff = ref_dft(x, True)
+    check(fft.c2c(x, forward=True, nthreads=nthreads), reff, dtype, n, f"four-step fwd {n}")
     check(fft.c2c(x, forward=False, inorm=2, nthreads=nthreads), ref_dft(x, False)/n,
-          dtype, n, f"Bailey bwd {n}")
+          dtype, n, f"four-step bwd {n}")
+    big = np.zeros(2*n, dtype=x.dtype)
+    big[::2] = x
+    fft.c2c(big[::2], forward=True, out=big[::2], nthreads=nthreads)
+    check(big[::2], reff, dtype, n, f"four-step strided {n}")
 
 
 @pmp("dtype", [np.float32, np.float64])

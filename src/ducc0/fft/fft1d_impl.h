@@ -60,6 +60,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #ifndef DUCC0_FFT1D_IMPL_H
 #define DUCC0_FFT1D_IMPL_H
 
+#include <cmath>
 #include <memory>
 #include <array>
 #include <cstddef>
@@ -1283,6 +1284,19 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
     friend cfftpass_impl<cfft_multipass<Tfs>,Tfs>;
   };
 
+/* A long single transform in four steps (make_pass). It runs its steps
+   through general_axis, so it is defined in fftnd_impl.h, which includes this
+   file: this file is only usable together with it. */
+template<typename Tfs> class cfftp_fourstep;
+
+/* n1 for a split n=n1*n2 into a four-step transform: the most balanced one
+   with 16<=n1<=n2; 0 if there is none */
+size_t fourstep_split(size_t n)
+  {
+  for (size_t d=size_t(std::sqrt(double(n))); d>=16; --d)
+    if (n%d==0) return d;
+  return 0;
+  }
 
 } // unnamed namespace
 
@@ -1301,9 +1315,15 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
   size_t ido, size_t ip, const Troots<Tfs> &roots, bool vectorize, bool multithreaded)
   {
   MR_assert(ip>=1, "no zero-sized FFTs");
-  // do we have an 1D vectorizable FFT?
-  if (vectorize && (l1==1) && (ido==1))
+  if (vectorize && (l1==1) && (ido==1))  // a single transform
     {
+    // long ones in four steps: with several threads (the other plans use
+    // only one); on one thread only for lengths not divisible by 16 (Zen 4:
+    // the SoA plan was up to 2.3x faster for the others, the four steps up to
+    // 1.4x faster than the multipass for odd ones)
+    if ((ip>=131072) && (multithreaded || (ip%16!=0)))
+      if (size_t n1=fourstep_split(ip))
+        return make_shared<cfftp_fourstep<Tfs>>(n1, ip/n1, roots);
 #if DUCC0_GCC142_ICE  // the lambda below crashes GCC 14.2
     constexpr size_t vl = fft1d_max_simdlen<Tfs>;  // try the full SIMD width first
     if (auto res = make_soa<vl,Tfs>(ip, roots)) return res;

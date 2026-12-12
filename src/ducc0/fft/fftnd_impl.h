@@ -1048,14 +1048,69 @@ struct ExecR2R
     }
   };
 
-} // unnamed namespace
-
-template<typename T> class Long1dPlan: public UnityRoots<T,complex<T>>
+/* A single transform of length n=n1*n2 in four steps (Bailey). With the
+   input viewed as an n1 x n2 array (j1*n2+j2 at (j1,j2)):
+     1. transforms of length n1 along the columns,
+     2. element (k1,j2) multiplied by w_n^(k1*j2),
+     3. transforms of length n2 along the rows, written transposed: output
+        k1+n1*k2 is element (k1,k2).
+   Steps 1 and 3 run through general_axis (SIMD over lines, in tiles at a
+   critical stride, on all threads); their plans come from make_pass, too.
+   Scalar data only (make_pass uses it only with vectorize). */
+template<typename Tfs> class cfftp_fourstep: public cfftpass<Tfs>
   {
+  private:
+    using typename cfftpass<Tfs>::Tcs;
+    size_t n1, n2;
+    shared_ptr<pocketfft_c<Tfs>> plan1, plan2, vplan2;  // columns, rows, single rows
+    Troots<Tfs> roots;
+    size_t rfct;
+
+    // in to out (in==out is allowed) via tmp (n values), scaled by fct
+    template<bool fwd> void run(const Tcs *in, Tcs *out, Tcs *tmp, Tfs fct, size_t nthreads) const
+      {
+      vfmav<Tcs> mid(tmp, {n1, n2});
+      general_axis(cfmav<Tcs>(in, {n1, n2}), mid, 0, *plan1, *plan1, fct, nthreads, ExecC2C{fwd});
+      execStatic(n1, nthreads, 0, [&](Scheduler &sched)
+        {
+        while (auto rng=sched.getNext())
+          for (auto k1=rng.lo; k1<rng.hi; ++k1)
+            for (size_t j2=1; j2<n2; ++j2)
+              tmp[k1*n2+j2] = tmp[k1*n2+j2].template special_mul<fwd>((*roots)[rfct*k1*j2]);
+        });
+      general_axis(cfmav<Tcs>(mid), vfmav<Tcs>(out, {n1, n2}, {1, ptrdiff_t(n1)}), 1,
+        *plan2, *vplan2, Tfs(1), nthreads, ExecC2C{fwd});
+      }
+    virtual void *vexec(const type_index &ti, void *in, void *copy, void * /*buf*/,
+      bool fwd, size_t nthreads) const
+      {
+      static const auto tics = tidx<Tcs *>();
+      MR_assert(ti==tics, "cfftp_fourstep: scalar data only");
+      auto in1 = static_cast<Tcs *>(in), tmp = static_cast<Tcs *>(copy);
+      fwd ? run<true>(in1, in1, tmp, Tfs(1), nthreads) : run<false>(in1, in1, tmp, Tfs(1), nthreads);
+      return in1;
+      }
+
   public:
-    Long1dPlan(size_t length, bool, bool)
-      : UnityRoots<T,complex<T>>(length) {}
+    cfftp_fourstep(size_t n1_, size_t n2_, const Troots<Tfs> &roots_)
+      : n1(n1_), n2(n2_), plan1(make_shared<pocketfft_c<Tfs>>(n1)),
+        plan2(make_shared<pocketfft_c<Tfs>>(n2)),
+        vplan2(make_shared<pocketfft_c<Tfs>>(n2, true)), roots(roots_),
+        rfct(roots->size()/(n1*n2))
+      { MR_assert(roots->size()==n1*n2*rfct, "mismatch"); }
+
+    virtual size_t bufsize() const { return 0; }
+    virtual bool needs_copy() const { return true; }
+    virtual size_t footprint() const
+      { return plan1->footprint() + plan2->footprint() + vplan2->footprint(); }
+    virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, Tfs fct, bool fwd, size_t nthreads) const
+      {
+      fwd ? run<true>(in, out, buf, fct, nthreads) : run<false>(in, out, buf, fct, nthreads);
+      return true;
+      }
   };
+
+} // unnamed namespace
 
 /* c2c along a strided axis as a four-step transform. Along an axis whose
    elements are a multiple of 4 KB apart, each line is read in pieces of a few
@@ -1078,9 +1133,7 @@ template<typename T> size_t fourstep_n1(const fmav_info &in, const fmav_info &ou
   if (util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>)<2) return 0;
   auto crit = [](ptrdiff_t str) { return ((str*ptrdiff_t(sizeof(Cmplx<T>)))&4095)==0; };
   if (!(crit(in.stride(axis)) || crit(out.stride(axis)))) return 0;
-  for (size_t d=size_t(std::sqrt(double(n))); d>=16; --d)  // the most balanced split
-    if (n%d==0) return (n/d>=16) ? d : 0;
-  return 0;
+  return fourstep_split(n);
   }
 template<typename T> void c2c_fourstep(const cfmav<Cmplx<T>> &in,
   const vfmav<Cmplx<T>> &out, size_t axis, size_t n1, bool forward, T fct,
@@ -1173,52 +1226,6 @@ template<typename T> DUCC0_NOINLINE void c2c(const cfmav<complex<T>> &in,
         }
       return;
       }
-
-  // special treatment for long 1D transforms (Bailey's algorithm)
-  // TODO:
-  //  - if not in-place and out has no critical stride, the "tmp" array can be avoided
-  // (the SIMD single-transform plan is faster for lengths divisible by 16,
-  //  but it runs on one thread, so the 2-D route keeps multithreading)
-  if ((in.ndim()==1) && (in.shape(0)>=65536*2) && (((in.shape(0)&15)!=0) || (nthreads>1)))
-    {
-    size_t ip = in.shape(0);
-    auto factors = util1d::prime_factors(ip);
-    sort(factors.begin(), factors.end(), std::greater<size_t>());
-    size_t f1=1, f2=1;
-    for (auto fct: factors)
-      (f2>f1) ? f1*=fct : f2*=fct;
-    if (f1>f2) swap(f1,f2);
-    if (f1>=16) // 2D algorithm makes sense
-      {
-      auto istr=in.stride(0);
-      auto ostr=out.stride(0);
-      cmav<complex<T>,2> in2 (in.data(), {f1,f2}, {ptrdiff_t(f2)*istr, istr});
-      auto tmp (vmav<complex<T>,2>::build_noncritical({f1,f2}));
-      vmav<complex<T>,2> out2 (out.data(), {f1,f2}, {ostr, ptrdiff_t(f1)*ostr});
-      auto fin2(in2.to_fmav());
-      auto ftmp(tmp.to_fmav());
-      auto fout2(out2.to_fmav());
-      c2c(fin2, ftmp, {0}, forward, T(1), nthreads);
-      auto roots_p = get_plan<Long1dPlan<T>>(ip);
-      const auto &roots(*roots_p);
-      if (forward)
-        execStatic(f1, nthreads, 0, [&](Scheduler &sched) {
-          while (auto rng=sched.getNext())
-            for (auto i=rng.lo; i<rng.hi; ++i)
-              for (size_t j=0; j<f2; ++j)
-                tmp(i,j) *= conj(roots[i*j]);
-          });
-      else
-        execStatic(f1, nthreads, 0, [&](Scheduler &sched) {
-          while (auto rng=sched.getNext())
-            for (auto i=rng.lo; i<rng.hi; ++i)
-              for (size_t j=0; j<f2; ++j)
-                tmp(i,j) *= roots[i*j];
-          });
-      c2c(ftmp, fout2, {1}, forward, fct, nthreads);
-      return;
-      }
-    }
 
   const auto &in2(reinterpret_cast<const cfmav<Cmplx<T> >&>(in));
   const auto &out2(reinterpret_cast<const vfmav<Cmplx<T> >&>(out));
