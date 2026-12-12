@@ -65,9 +65,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <thread>
 #include <queue>
 #include <vector>
-#include <errno.h>
 #include <string>
-#include <string.h>
 #if __has_include(<pthread.h>)
 #include <pthread.h>
 #if __has_include(<pthread.h>) && defined(__linux__) && defined(_GNU_SOURCE)
