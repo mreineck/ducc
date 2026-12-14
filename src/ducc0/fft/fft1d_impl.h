@@ -104,6 +104,14 @@ template<typename T> constexpr inline size_t fft1d_max_simdlen
   = native_simd<T>::size();
 #endif
 
+// "name(arg)[sub-plans]" for describe(), the sub-plans separated by blanks
+template<typename P> string describe_passes(const string &head, const vector<P> &passes)
+  {
+  string res = head+"[";
+  for (size_t i=0; i<passes.size(); ++i) res += (i ? " " : "")+passes[i]->describe();
+  return res+"]";
+  }
+
 template <typename Tfs> class cfftp1: public cfftpass<Tfs>
   {
   private:
@@ -116,6 +124,7 @@ template <typename Tfs> class cfftp1: public cfftpass<Tfs>
     virtual size_t bufsize() const { return 0; }
     virtual bool needs_copy() const { return false; }
     virtual size_t footprint() const { return 0; }
+    virtual string describe() const { return "1"; }
   };
 
 // ---------------------------------------------------------------------------
@@ -603,6 +612,7 @@ template <size_t R0, typename Tfs> class cfftpR: public cfftpass_impl<cfftpR<R0,
     virtual size_t bufsize() const { return 0; }
     virtual bool needs_copy() const { return true; }
     virtual size_t footprint() const { return w.size()*sizeof(Tfs)+cs.size()*sizeof(Tcs); }
+    virtual string describe() const { return R0 ? to_string(R0) : "dft"+to_string(ip); }
     virtual bool planar() const { return true; }
     virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs * /*buf*/, Tfs fct, bool fwd, size_t /*nthreads*/) const
       {
@@ -807,6 +817,13 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
       for (const auto &p: passes) pbuf = max(pbuf, p->bufsize());
       bufsz = (2*M+pbuf)*vlen + 2*vlen + 2*4096/sizeof(Tcs);
       }
+    virtual string describe() const
+      {
+      auto res = describe_passes("cfftp_soa<"+to_string(vlen)+">("+to_string(N)+"="+to_string(vlen)+"x"
+        +to_string(M)+(rfirst ? ", first pass reads src" : "")+(rlast ? ", last pass fused" : "")+")", passes);
+      // the M-point plan: passes, and the fused last pass if there is one
+      return rlast ? res.substr(0, res.size()-1)+" "+to_string(rlast)+"]" : res;
+      }
     virtual size_t bufsize() const { return bufsz; }
     virtual bool needs_copy() const { return false; }
     virtual size_t footprint() const
@@ -952,6 +969,8 @@ template <typename Tfs> class cfftpblue: public cfftpass_impl<cfftpblue<Tfs>,Tfs
       bufsz = ip2*(1+subplan->needs_copy()) + subplan->bufsize();
       }
 
+    virtual string describe() const
+      { return describe_passes("cfftpblue("+to_string(ip)+" via "+to_string(ip2)+")", vector{subplan}); }
     virtual size_t bufsize() const { return bufsz; }
     virtual bool needs_copy() const { return need_cpy; }
     virtual size_t footprint() const
@@ -1054,6 +1073,8 @@ template <typename Tfs> class cfftprader: public cfftpass_impl<cfftprader<Tfs>,T
       bufsz = n*(1+subplan->needs_copy()) + subplan->bufsize();
       }
 
+    virtual string describe() const
+      { return describe_passes("cfftprader("+to_string(ip)+")", vector{subplan}); }
     virtual size_t bufsize() const { return bufsz; }
     virtual bool needs_copy() const { return l1>1; }
     virtual size_t footprint() const
@@ -1253,6 +1274,8 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
         need_cpy=true;
       }
 
+    virtual string describe() const
+      { return describe_passes("cfft_multipass("+to_string(ip)+")", passes); }
     virtual size_t bufsize() const { return bufsz; }
     virtual bool needs_copy() const { return need_cpy; }
     virtual size_t footprint() const
@@ -1389,6 +1412,7 @@ template <typename Tfs> class rfftp1: public rfftpass<Tfs>
     virtual size_t bufsize() const { return 0; }
     virtual bool needs_copy() const { return false; }
     virtual size_t footprint() const { return 0; }
+    virtual string describe() const { return "1"; }
   };
 
 /* Real radix-R pass (FFTPACK halfcomplex layout) on top of the complex DFT
@@ -1628,6 +1652,7 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
     virtual size_t bufsize() const { return 0; }
     virtual bool needs_copy() const { return true; }
     virtual size_t footprint() const { return wa.size()*sizeof(Tfs)+cs.size()*sizeof(Tcs); }
+    virtual string describe() const { return R0 ? to_string(R0) : "dft"+to_string(ip); }
 
     friend rfftpass_impl<rfftpR<R0,Tfs>,Tfs>;
   };
@@ -1762,6 +1787,8 @@ template <typename Tfs> class rfftpblue: public rfftpass_impl<rfftpblue<Tfs>,Tfs
           }
       }
 
+    virtual string describe() const
+      { return describe_passes("rfftpblue("+to_string(ip)+")", vector{cplan}); }
     virtual size_t bufsize() const { return 4*ip + 2*cplan->bufsize(); }
     virtual bool needs_copy() const { return true; }
     virtual size_t footprint() const
@@ -1844,6 +1871,8 @@ template <typename Tfs> class rfft_multipass: public rfftpass_impl<rfft_multipas
         }
       }
 
+    virtual string describe() const
+      { return describe_passes("rfft_multipass("+to_string(ip)+")", passes); }
     virtual size_t bufsize() const { return bufsz; }
     virtual bool needs_copy() const { return need_cpy; }
     virtual size_t footprint() const
@@ -2042,6 +2071,8 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
       }
 
     virtual bool rowwise() const { return pass->rowwise(); }
+    virtual string describe() const
+      { return describe_passes("rfftp_complexify("+to_string(N)+")", vector{pass}); }
     virtual size_t bufsize() const { return 2*pass->bufsize(); }
     virtual bool needs_copy() const { return true; }
     virtual size_t footprint() const

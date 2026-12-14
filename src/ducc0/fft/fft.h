@@ -61,6 +61,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <memory>
 #include <cstdint>
 #include <vector>
+#include <string>
 #include <complex>
 #include <algorithm>
 #include "ducc0/infra/error_handling.h"
@@ -211,6 +212,8 @@ template <typename Tfs> class cfftpass
     // true if a single transform of a contiguous line is faster than SIMD
     // over several lines (general_nd then transforms such lines one by one)
     virtual bool rowwise() const { return false; }
+    // the plan as text, sub-plans in brackets (for DUCC0_FFT_TRACE)
+    virtual string describe() const = 0;
 
     static vector<size_t> factorize(size_t N)
       {
@@ -283,8 +286,9 @@ template <typename Tfs> class rfftpass
     // whole transforms of scalar data in numpy layout (N/2+1 complex values),
     // out of place or in place, scaled by fct; conj: of the conjugate result
     // resp. input. false if the pass cannot do it.
-    // as cfftpass::rowwise
+    // as cfftpass::rowwise and cfftpass::describe
     virtual bool rowwise() const { return false; }
+    virtual string describe() const = 0;
     virtual bool exec_r2c(const Tfs * /*in*/, Cmplx<Tfs> * /*out*/, Tfs /*fct*/,
       bool /*conj*/, size_t /*nthreads*/) const
       { return false; }
@@ -388,6 +392,7 @@ template<typename Tfs> class pocketfft_c
     size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize()+4096/sizeof(Cmplx<Tfs>); }
     size_t footprint() const { return plan->footprint(); }
     bool rowwise() const { return plan->rowwise(); }
+    string describe() const { return plan->describe(); }
     template<typename Tfd> DUCC0_NOINLINE Cmplx<Tfd> *exec(Cmplx<Tfd> *in, Cmplx<Tfd> *buf,
       Tfs fct, bool fwd, size_t nthreads=1) const
       {
@@ -451,6 +456,7 @@ template<typename Tfs> class pocketfft_r
       : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
     size_t length() const { return N; }
     bool rowwise() const { return plan->rowwise(); }
+    string describe() const { return plan->describe(); }
     size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
@@ -523,6 +529,7 @@ template<typename Tfs> class pocketfft_hartley
     explicit pocketfft_hartley(size_t n, bool vectorize=false, bool multithreaded=false)
       : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
     size_t length() const { return N; }
+    string describe() const { return "hartley via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
@@ -567,6 +574,7 @@ template<typename Tfs> class pocketfft_fht
     explicit pocketfft_fht(size_t n, bool vectorize=false, bool multithreaded=false)
       : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
     size_t length() const { return N; }
+    string describe() const { return "fht via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
@@ -612,6 +620,7 @@ template<typename Tfs> class pocketfft_fftw
     explicit pocketfft_fftw(size_t n, bool vectorize=false, bool multithreaded=false)
       : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
     size_t length() const { return N; }
+    string describe() const { return "fftw via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
@@ -708,6 +717,7 @@ template<typename T0> class T_dct1
       }
 
     size_t length() const { return fftplan.length()/2+1; }
+    string describe() const { return "dct1 via "+fftplan.describe(); }
     size_t bufsize() const { return fftplan.length()+fftplan.bufsize(); }
     size_t footprint() const { return fftplan.footprint(); }
   };
@@ -746,6 +756,7 @@ template<typename T0> class T_dst1
       }
 
     size_t length() const { return fftplan.length()/2-1; }
+    string describe() const { return "dst1 via "+fftplan.describe(); }
     size_t bufsize() const { return fftplan.length()+fftplan.bufsize(); }
     size_t footprint() const { return fftplan.footprint(); }
   };
@@ -840,6 +851,7 @@ template<typename T0> class T_dcst23
       }
 
     size_t length() const { return fftplan.length(); }
+    string describe() const { return "dcst23 via "+fftplan.describe(); }
     size_t bufsize() const { return fftplan.bufsize(); }
     size_t footprint() const
       { return fftplan.footprint() + twiddle.size()*sizeof(T0); }
@@ -958,6 +970,7 @@ template<typename T0> class T_dcst4
       }
 
     size_t length() const { return N; }
+    string describe() const { return "dcst4 via "+(fft ? fft->describe() : rfft->describe()); }
     size_t bufsize() const { return bufsz; }
     size_t footprint() const
       {

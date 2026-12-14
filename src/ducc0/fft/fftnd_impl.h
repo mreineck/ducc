@@ -59,6 +59,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <cstdio>
+#include <string>
 #include <stdexcept>
 #include <memory>
 #include <tuple>
@@ -174,6 +176,29 @@ struct util // hack to avoid duplicate symbols
     size_t max_parallel = size / (info.shape(axis)*vlen);
     size_t max_threads = adjust_nthreads(nthreads);
     return std::max(size_t(1), std::min(max_parallel, max_threads));
+    }
+
+  /* DUCC0_FFT_TRACE set and not "0": the drivers print what they decide
+     (plans, four-step splits, how lines are walked) to stderr, one line per
+     decision; drivers nested in a plan (four-step) print, too. */
+  static bool trace()
+    {
+    static const bool on = []{ auto e=getenv("DUCC0_FFT_TRACE"); return e && (string(e)!="0"); }();
+    return on;
+    }
+  static void trace_line(const string &msg)
+    { fprintf(stderr, "ducc0.fft: %s\n", msg.c_str()); }
+  // "axis 1 of (8,4096) str (4096,1)->(1,8)"
+  static string axis_info(const fmav_info &in, const fmav_info &out, size_t axis)
+    {
+    auto tup = [](const auto &v)
+      {
+      string res="(";
+      for (size_t i=0; i<v.size(); ++i) res += (i ? "," : "")+to_string(v[i]);
+      return res+")";
+      };
+    return "axis "+to_string(axis)+" of "+tup(in.shape())+" str "+tup(in.stride())
+      +"->"+tup(out.stride());
     }
   };
 
@@ -764,6 +789,11 @@ DUCC0_NOINLINE void general_axis(const cfmav<T> &in, const vfmav<T> &out,
       2*len*sizeof(T), plan.bufsize()*sizeof(T), rowwise, sched.num_threads()>1);
     bool inplace = (in.stride(axis)==1) && (out.stride(axis)==1) && (n_bunch==1);
     MR_assert(n_bunch<=nmax, "must not happen");
+    if (util::trace() && (sched.thread_num()==0))
+      util::trace_line("  lines along "+util::axis_info(in, out, axis)+": "
+        +((n_simul==1) ? string("one at a time") : "SIMD over "+to_string(n_simul))
+        +", "+to_string(n_bunch)+" per bunch"+(inplace ? ", in place" : "")
+        +", "+to_string(sched.num_threads())+" threads");
     TmpStorage<T,T0> storage(in.size()/len, len, max(plan.bufsize(),vplan.bufsize()), (n_bunch+vlen-1)/vlen, inplace);
 
     walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
@@ -817,6 +847,9 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
   if ((in.ndim()==1)&&(in.stride(0)==1)&&(out.stride(0)==1))
     {
     auto plan = get_plan<Tplan>(in.shape(0), true, mt);
+    if (util::trace())
+      util::trace_line("1-D contiguous, length "+to_string(in.shape(0))+", "
+        +to_string(nthreads)+" threads: "+plan->describe());
     exec.exec_simple(in.data(), out.data(), *plan, fct, nthreads);
     return;
     }
@@ -839,6 +872,9 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
     if constexpr (is_same_v<Exec,ExecC2C>)  // c2c along a strided axis: see fourstep_n1
       if (size_t n1=fourstep_n1<T0>(tin, out, ax[iax], nthreads))
         {
+        if (util::trace())
+          util::trace_line(util::axis_info(tin, out, ax[iax])+": c2c_fourstep "
+            +to_string(n1)+"x"+to_string(tin.shape(ax[iax])/n1));
         c2c_fourstep<T0>(tin, out, ax[iax], n1, exec.forward, fct, nthreads);
         fct = T0(1);
         continue;
@@ -849,6 +885,9 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       plan = get_plan<Tplan>(len, in.ndim()==1, mt);
       vplan = (in.ndim()==1) ? plan : get_plan<Tplan>(len, true);
       }
+    if (util::trace())
+      util::trace_line(util::axis_info(tin, out, ax[iax])+": "+plan->describe()
+        +((vplan!=plan) ? "; single lines: "+vplan->describe() : ""));
     general_axis(tin, out, ax[iax], *plan, *vplan, fct, nthreads, exec);
     fct = T0(1); // factor has been applied, use 1 for remaining axes
     }
@@ -1053,6 +1092,9 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
   auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1, (in.ndim()==1) && (adjust_nthreads(nthreads)>1));
   if ((in.ndim()==1) && (in.stride(0)==1) && (out.stride(0)==1))  // directly in numpy layout?
     {
+    if (util::trace())
+      util::trace_line(string(r2c ? "r2c" : "c2r")+" 1-D contiguous, length "+to_string(len)
+        +", "+to_string(nthreads)+" threads: "+plan->describe());
     if constexpr (r2c) plan->exec_r2c(in.data(), out.data(), fct, forward, nthreads);
     else plan->exec_c2r(in.data(), out.data(), fct, forward, nthreads);
     return;
@@ -1060,11 +1102,18 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
   size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
   // the lines are walked as in general_axis: single lines on the vectorised plan
   auto splan = (in.ndim()==1) ? plan : get_plan<pocketfft_r<T>>(len, true);
+  if (util::trace())
+    util::trace_line(string(r2c ? "r2c " : "c2r ")+util::axis_info(in, out, axis)+": "
+      +plan->describe()+((splan!=plan) ? "; single lines: "+splan->describe() : ""));
   auto work = [&](Scheduler &sched) {
     constexpr auto vlen = fft1d_max_simdlen<T>;
     size_t n_simul, n_bunch;
     tie(n_simul, n_bunch) = line_groups<T>(in, out, axis, len, sizeof(T), blen*sizeof(T),
       plan->bufsize()*sizeof(T), splan->rowwise(), sched.num_threads()>1);
+    if (util::trace() && (sched.thread_num()==0))
+      util::trace_line("  lines: "+((n_simul==1) ? string("one at a time") : "SIMD over "
+        +to_string(n_simul))+", "+to_string(n_bunch)+" per bunch, "
+        +to_string(sched.num_threads())+" threads");
     TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, max(plan->bufsize(), splan->bufsize()),
       (n_bunch+vlen-1)/vlen, false);
     multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());
@@ -1213,6 +1262,11 @@ template<typename Tfs> class cfftp_fourstep: public cfftpass<Tfs>
     virtual bool needs_copy() const { return true; }
     virtual size_t footprint() const
       { return plan1->footprint() + plan2->footprint() + vplan2->footprint(); }
+    virtual string describe() const
+      {
+      return "cfftp_fourstep("+to_string(n1)+"x"+to_string(n2)+")[columns: "+plan1->describe()
+        +"; rows: "+plan2->describe()+"; single rows: "+vplan2->describe()+"]";
+      }
     virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, Tfs fct, bool fwd, size_t nthreads) const
       {
       fwd ? run<true>(in, out, buf, fct, nthreads) : run<false>(in, out, buf, fct, nthreads);
