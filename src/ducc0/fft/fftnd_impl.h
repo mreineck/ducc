@@ -59,7 +59,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <cstdio>
+#include <iostream>
 #include <string>
 #include <stdexcept>
 #include <memory>
@@ -187,7 +187,7 @@ struct util // hack to avoid duplicate symbols
     return on;
     }
   static void trace_line(const string &msg)
-    { fprintf(stderr, "ducc0.fft: %s\n", msg.c_str()); }
+    { cerr << (prefix_lines(msg, "ducc0.fft: ")+"\n"); }
   // "axis 1 of (8,4096) str (4096,1)->(1,8)"
   static string axis_info(const fmav_info &in, const fmav_info &out, size_t axis)
     {
