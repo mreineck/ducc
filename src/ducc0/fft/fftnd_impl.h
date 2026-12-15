@@ -886,8 +886,9 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
       vplan = (in.ndim()==1) ? plan : get_plan<Tplan>(len, true);
       }
     if (util::trace())
-      util::trace_line(util::axis_info(tin, out, ax[iax])+": "+plan->describe()
-        +((vplan!=plan) ? "; single lines: "+vplan->describe() : ""));
+      util::trace_line((vplan==plan) ? util::axis_info(tin, out, ax[iax])+": "+plan->describe()
+        : describe_tree(util::axis_info(tin, out, ax[iax])+":",
+          {"SIMD over lines: "+plan->describe(), "single lines: "+vplan->describe()}));
     general_axis(tin, out, ax[iax], *plan, *vplan, fct, nthreads, exec);
     fct = T0(1); // factor has been applied, use 1 for remaining axes
     }
@@ -1103,8 +1104,11 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
   // the lines are walked as in general_axis: single lines on the vectorised plan
   auto splan = (in.ndim()==1) ? plan : get_plan<pocketfft_r<T>>(len, true);
   if (util::trace())
-    util::trace_line(string(r2c ? "r2c " : "c2r ")+util::axis_info(in, out, axis)+": "
-      +plan->describe()+((splan!=plan) ? "; single lines: "+splan->describe() : ""));
+    {
+    string head = string(r2c ? "r2c " : "c2r ")+util::axis_info(in, out, axis)+":";
+    util::trace_line((splan==plan) ? head+" "+plan->describe() : describe_tree(head,
+      {"SIMD over lines: "+plan->describe(), "single lines: "+splan->describe()}));
+    }
   auto work = [&](Scheduler &sched) {
     constexpr auto vlen = fft1d_max_simdlen<T>;
     size_t n_simul, n_bunch;
@@ -1264,8 +1268,8 @@ template<typename Tfs> class cfftp_fourstep: public cfftpass<Tfs>
       { return plan1->footprint() + plan2->footprint() + vplan2->footprint(); }
     virtual string describe() const
       {
-      return "cfftp_fourstep("+to_string(n1)+"x"+to_string(n2)+")[columns: "+plan1->describe()
-        +"; rows: "+plan2->describe()+"; single rows: "+vplan2->describe()+"]";
+      return describe_tree("cfftp_fourstep("+to_string(n1)+"x"+to_string(n2)+")", {"columns: "
+        +plan1->describe(), "rows: "+plan2->describe(), "single rows: "+vplan2->describe()});
       }
     virtual bool exec_oop(const Tcs *in, Tcs *out, Tcs *buf, Tfs fct, bool fwd, size_t nthreads) const
       {

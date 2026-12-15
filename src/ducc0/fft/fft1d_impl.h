@@ -104,12 +104,34 @@ template<typename T> constexpr inline size_t fft1d_max_simdlen
   = native_simd<T>::size();
 #endif
 
-// "name(arg)[sub-plans]" for describe(), the sub-plans separated by blanks
+// s with prefix in front of each of its lines
+inline string prefix_lines(const string &s, const string &prefix)
+  {
+  string res = prefix;
+  for (char c: s) { res += c; if (c=='\n') res += prefix; }
+  return res;
+  }
+/* describe() text of a plan with sub-plans: "head{8 8 dft11}" if all sub-plans
+   are single passes (no blank, brace or line break), otherwise head and
+   below it each sub-plan as a block of lines, indented by two blanks */
+inline string describe_tree(const string &head, const vector<string> &subs)
+  {
+  if (all_of(subs.begin(), subs.end(), [](const string &s)
+    { return s.find_first_of(" {\n")==string::npos; }))
+    {
+    string res = head+"{";
+    for (size_t i=0; i<subs.size(); ++i) res += (i ? " " : "")+subs[i];
+    return res+"}";
+    }
+  string res = head;
+  for (const auto &s: subs) res += "\n"+prefix_lines(s, "  ");
+  return res;
+  }
 template<typename P> string describe_passes(const string &head, const vector<P> &passes)
   {
-  string res = head+"[";
-  for (size_t i=0; i<passes.size(); ++i) res += (i ? " " : "")+passes[i]->describe();
-  return res+"]";
+  vector<string> subs;
+  for (const auto &p: passes) subs.push_back(p->describe());
+  return describe_tree(head, subs);
   }
 
 template <typename Tfs> class cfftp1: public cfftpass<Tfs>
@@ -819,10 +841,11 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
       }
     virtual string describe() const
       {
-      auto res = describe_passes("cfftp_soa<"+to_string(vlen)+">("+to_string(N)+"="+to_string(vlen)+"x"
-        +to_string(M)+(rfirst ? ", first pass reads src" : "")+(rlast ? ", last pass fused" : "")+")", passes);
-      // the M-point plan: passes, and the fused last pass if there is one
-      return rlast ? res.substr(0, res.size()-1)+" "+to_string(rlast)+"]" : res;
+      vector<string> subs;  // the M-point plan: passes, and the fused last pass if there is one
+      for (const auto &p: passes) subs.push_back(p->describe());
+      if (rlast) subs.push_back(to_string(rlast));
+      return describe_tree("cfftp_soa<"+to_string(vlen)+">("+to_string(N)+"="+to_string(vlen)+"x"
+        +to_string(M)+(rfirst ? ", first pass reads src" : "")+(rlast ? ", last pass fused" : "")+")", subs);
       }
     virtual size_t bufsize() const { return bufsz; }
     virtual bool needs_copy() const { return false; }

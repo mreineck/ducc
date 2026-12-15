@@ -212,7 +212,7 @@ template <typename Tfs> class cfftpass
     // true if a single transform of a contiguous line is faster than SIMD
     // over several lines (general_nd then transforms such lines one by one)
     virtual bool rowwise() const { return false; }
-    // the plan as text, sub-plans in brackets (for DUCC0_FFT_TRACE)
+    // the plan as text, see describe_tree (for DUCC0_FFT_TRACE)
     virtual string describe() const = 0;
 
     static vector<size_t> factorize(size_t N)
