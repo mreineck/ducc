@@ -69,6 +69,11 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   137 139 411 1009         rfftpblue (prime factor >= 135)
   323 19043 (137*139)      generic radix / rfftpblue with ido > 1
   15 105 3125 15015        real multipass
+  2^20, nthreads 4         1-D r2c/c2r with threads: its complex FFT of length
+                           2^19 is a cfft_multipass split into two nested
+                           passes (> 8 MB) for long double, whose groups of
+                           transforms run on several threads (f64/f32 reach
+                           this only for N > vl*2^20 / vl*2^21: too large here)
   N-D lines of 14 1000 1022 1024 2048 20000
                            real passes (1000, 1024, 2048, 14), complexify
                            without SIMD (1022 has factor 73, 20000 > 10000)
@@ -291,6 +296,17 @@ def test_r2c_c2r_1d(n, dtype):
     outr = np.zeros(2*n, dtype=dtype)[::2]
     fft.c2r(c, lastsize=n, forward=False, out=outr)
     check(outr, refr, dtype, n, f"c2r strided {n}")
+
+
+@pmp("dtype", dtypes)
+def test_r2c_c2r_1d_threads(dtype):
+    n = 2**20
+    rng = np.random.default_rng(n)
+    x = (rng.random(n)-0.5).astype(dtype)
+    check(fft.r2c(x, forward=True, nthreads=4), ref_r2c(x), dtype, n, f"r2c threads {n}")
+    c = crand(n//2+1, dtype, n+1)
+    check(fft.c2r(c, lastsize=n, forward=False, nthreads=4), ref_c2r(c, n), dtype, n,
+          f"c2r threads {n}")
 
 
 @pmp("shape, axis", [((3, 14), 1), ((3, 1000), 1), ((3, 1022), 1), ((3, 1024), 1),
