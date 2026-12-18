@@ -48,6 +48,10 @@ Complex, single contiguous 1-D transforms (plan with vectorize=true):
                            SoA plan at half / quarter width (N%vl != 0)
   34 (2*17) 76 (4*19) 184 (8*23) 1808 (16*113) 2032 (16*127)
                            SoA plan whose inner length M is a Rader/Bluestein prime
+  144 2592 (2^5*3^4)       SoA plan with radix-9 passes next to power-of-two
+                           ones (factorize takes 9 also for even lengths)
+  2304 6912 (2^8*3^3)      SoA plan in L2 that moves a radix 8 or 4 behind the 9
+                           to fuse it with the final step
 Four-step plan cfftp_fourstep (make_pass, vectorize, N>=131072, with several
 threads or N%16 != 0, split N=n1*n2 with 16<=n1<=n2; steps via general_axis):
   177147 (3^11), 354294    N%16 != 0, one thread (contiguous and strided)
@@ -65,6 +69,7 @@ N-D (general_nd):
                            SIMD over lines, strided and contiguous axes
   (15, 15) axes (0, 1)     lines left over after the full-width groups at half
                            and quarter width (15 = 8+4+2+1), both kinds of axes
+  (8, 72) axes (0, 1)      lines of an even length with a radix-9 pass (72: 8 9)
 Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   1..13, 6, 10, 12         rfftpR codelets 2,3,4,5,7,9,11,13 and multipass
   32 64 100 128 1024 4096 12288 4374 65536 100000 2^20
@@ -194,7 +199,8 @@ len_c1d = ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
            + [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 2**17]
            + [48, 96, 768, 6144, 3*2**15, 100, 1000, 10**4, 10**5, 30030]
            + [18, 20, 30, 36, 50, 72, 500, 4374, 6250]
-           + [34, 76, 184, 1808, 2032])
+           + [34, 76, 184, 1808, 2032]
+           + [144, 2592, 2304, 6912])
 
 
 @pmp("n", len_c1d)
@@ -252,7 +258,8 @@ def test_c2c_fourstep(dtype, axes):
 
 @pmp("shape, axes", [((6, 1024), (1,)), ((6, 1024), (0, 1)), ((16, 60), (0,)),
                      ((16, 60), (1, 0)), ((33, 17), (0, 1)), ((5, 7, 9), (0, 2)),
-                     ((5, 7, 9), (2, 1, 0)), ((15, 15), (0, 1))])
+                     ((5, 7, 9), (2, 1, 0)), ((15, 15), (0, 1)),
+                     ((8, 72), (0, 1))])
 @pmp("dtype", dtypes)
 def test_c2c_nd(shape, axes, dtype):
     x = crand(shape, dtype, 11)

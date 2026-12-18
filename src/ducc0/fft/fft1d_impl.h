@@ -809,8 +809,15 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
          Under the same L2 rule, the first pass (radix 2, 4 or 8) of a single
          transform (src!=dst) reads src itself (first_). */
       auto factors = cfftpass<Tfs>::factorize(M);
-      size_t r = factors.back(), r0 = factors[0];
       bool l2 = 4*N*sizeof(Tcs)<=cache_info().l2;
+      /* factorize puts a radix 9 last: move a radix 8 or 4 there instead, so
+         that it can be fused (but keep a power of two first). */
+      if (l2 && (factors.back()==9))
+        for (size_t rr: {size_t(8), size_t(4)})
+          if (auto it=find(factors.begin(), factors.end(), rr); (it!=factors.end())
+            && ((M/rr)%vlen==0) && ((it!=factors.begin()) || ((factors[1]&(factors[1]-1))==0)))
+            { rotate(it, it+1, factors.end()); break; }
+      size_t r = factors.back(), r0 = factors[0];
       if (l2 && ((r==4) || (r==8)) && ((M/r)%vlen==0)) rlast = r;
       if (l2 && (factors.size()>1) && ((r0==2) || (r0==4) || (r0==8))) rfirst = r0;
       if (rlast || rfirst)
