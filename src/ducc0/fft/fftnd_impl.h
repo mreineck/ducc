@@ -207,14 +207,14 @@ struct util // hack to avoid duplicate symbols
 //
 
 template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false,
-  bool multithreaded=false)
+  size_t nthreads=1)
   {
 #ifdef DUCC0_NO_FFT_CACHE
-  return make_shared<T>(length, vectorize, multithreaded);
+  return make_shared<T>(length, vectorize, nthreads);
 #else
   constexpr size_t nmax=10;
-  struct entry { size_t n; bool vectorize, multithreaded; shared_ptr<T> ptr; };
-  static array<entry, nmax> cache{{{0,false,false,nullptr}}};
+  struct entry { size_t n; bool vectorize; size_t nthreads; shared_ptr<T> ptr; };
+  static array<entry, nmax> cache{{{0,false,1,nullptr}}};
   static array<size_t, nmax> last_access{{0}};
   static size_t access_counter = 0;
   // CAUTION: we have to use "real" mutexes/lock_guards here to safeguard
@@ -227,7 +227,7 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false,
     {
     for (size_t i=0; i<nmax; ++i)
       if (cache[i].ptr && (cache[i].n==length) && (cache[i].vectorize==vectorize)
-          && (cache[i].multithreaded==multithreaded))
+          && (cache[i].nthreads==nthreads))
         {
         // no need to update if this is already the most recent entry
         if (last_access[i]!=access_counter)
@@ -249,7 +249,7 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false,
   auto p = find_in_cache();
   if (p) return p;
   }
-  auto plan = make_shared<T>(length, vectorize, multithreaded);
+  auto plan = make_shared<T>(length, vectorize, nthreads);
   // building a plan costs up to half a transform at every length (SIMD
   // driver), so cache plans up to a total size
   constexpr size_t budget = size_t(1)<<28;
@@ -272,11 +272,11 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false,
       if (cache[i].ptr && ((lru==nmax) || (last_access[i]<last_access[lru])))
         lru = i;
     total -= cache[lru].ptr->footprint(); --nused;
-    cache[lru] = {0, false, false, nullptr};
+    cache[lru] = {0, false, 1, nullptr};
     }
   size_t slot = 0;
   while (cache[slot].ptr) ++slot;
-  cache[slot] = {length, vectorize, multithreaded, plan};
+  cache[slot] = {length, vectorize, nthreads, plan};
   last_access[slot] = ++access_counter;
   }
   return plan;
@@ -842,11 +842,11 @@ template<typename Tplan, typename T, typename T0, typename Exec>
 DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
   const shape_t &axes, T0 fct, size_t nthreads, const Exec &exec)
   {
-  // a 1-D array: one transform, which gets all threads
-  bool mt = (in.ndim()==1) && (adjust_nthreads(nthreads)>1);
+  // a 1-D array: one transform, which gets all threads (its plan knows how many)
+  size_t nth1d = (in.ndim()==1) ? adjust_nthreads(nthreads) : 1;
   if ((in.ndim()==1)&&(in.stride(0)==1)&&(out.stride(0)==1))
     {
-    auto plan = get_plan<Tplan>(in.shape(0), true, mt);
+    auto plan = get_plan<Tplan>(in.shape(0), true, nth1d);
     if (util::trace())
       util::trace_line("1-D contiguous, length "+to_string(in.shape(0))+", "
         +to_string(nthreads)+" threads: "+plan->describe());
@@ -882,7 +882,7 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
     size_t len=in.shape(ax[iax]);
     if ((!plan) || (len!=plan->length()))
       {
-      plan = get_plan<Tplan>(len, in.ndim()==1, mt);
+      plan = get_plan<Tplan>(len, in.ndim()==1, nth1d);
       vplan = (in.ndim()==1) ? plan : get_plan<Tplan>(len, true);
       }
     if (util::trace())
@@ -1090,7 +1090,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
   {
   size_t nth1d = (in.ndim()==1) ? nthreads : 1;
   size_t len = r2c ? in.shape(axis) : out.shape(axis), lenc=len/2+1;
-  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1, (in.ndim()==1) && (adjust_nthreads(nthreads)>1));
+  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1, adjust_nthreads(nth1d));
   if ((in.ndim()==1) && (in.stride(0)==1) && (out.stride(0)==1))  // directly in numpy layout?
     {
     if (util::trace())

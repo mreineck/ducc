@@ -52,10 +52,13 @@ Complex, single contiguous 1-D transforms (plan with vectorize=true):
                            ones (factorize takes 9 also for even lengths)
   2304 6912 (2^8*3^3)      SoA plan in L2 that moves a radix 8 or 4 behind the 9
                            to fuse it with the final step
-Four-step plan cfftp_fourstep (make_pass, vectorize, N>=131072, with several
-threads or N%16 != 0, split N=n1*n2 with 16<=n1<=n2; steps via general_axis):
+Four-step plan cfftp_fourstep (make_pass, vectorize, split N=n1*n2 with
+16<=n1<=n2; steps via general_axis): on one thread for N>=131072 with
+N%16 != 0; with several threads for N>=36000 and data of more than 2*L2
+(2 threads), more than L2 (3 threads), at least 512 KB (4 and more):
   177147 (3^11), 354294    N%16 != 0, one thread (contiguous and strided)
-  131072, 10^6             with several threads
+  2^17, 75000              with 4 threads (75000 = 8*3*5^5: below 131072)
+  10^6                     with 2 threads
   131221, 65539 (primes)   as the sub-plan of Rader (131220 = 4*3^8*5, N%16 != 0)
                            resp., with threads, of Bluestein (length 131712)
 N-D (general_nd):
@@ -221,7 +224,7 @@ def test_c2c_1d(n, dtype):
     check(out, refb, dtype, n, f"c2c strided {n}")
 
 
-@pmp("n, nthreads", [(177147, 1), (354294, 1), (2**17, 2), (10**6, 4),
+@pmp("n, nthreads", [(177147, 1), (354294, 1), (2**17, 4), (75000, 4), (10**6, 2),
                      (131221, 1), (131221, 4), (65539, 4)])
 @pmp("dtype", [np.float32, np.float64])
 def test_c2c_1d_fourstep(n, nthreads, dtype):

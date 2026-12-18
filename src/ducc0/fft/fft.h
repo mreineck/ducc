@@ -247,16 +247,16 @@ template <typename Tfs> class cfftpass
     /* The plan for one pass of l1*ido transforms of length ip (l1==ido==1:
        a whole transform). vectorize: whole transforms of scalar data, one at
        a time (otherwise also SIMD data, several transforms in its lanes);
-       multithreaded: such a transform will be run with several threads (only
+       nthreads: the number of threads such a transform will run with (only
        with vectorize). Passes that need transforms of other lengths ask
        make_pass for them again. */
     static shared_ptr<cfftpass> make_pass(size_t l1, size_t ido, size_t ip,
-      const Troots<Tfs> &roots, bool vectorize=false, bool multithreaded=false);
+      const Troots<Tfs> &roots, bool vectorize=false, size_t nthreads=1);
     static shared_ptr<cfftpass> make_pass(size_t ip, bool vectorize=false,
-      bool multithreaded=false)
+      size_t nthreads=1)
       {
       return make_pass(1,1,ip,make_shared<UnityRoots<Tfs,Cmplx<Tfs>>>(ip),
-        vectorize, multithreaded);
+        vectorize, nthreads);
       }
   };
 
@@ -320,12 +320,12 @@ template <typename Tfs> class rfftpass
       }
 
     static shared_ptr<rfftpass> make_pass(size_t l1, size_t ido, size_t ip,
-       const Troots<Tfs> &roots, bool vectorize=false, bool multithreaded=false);
+       const Troots<Tfs> &roots, bool vectorize=false, size_t nthreads=1);
     static shared_ptr<rfftpass> make_pass(size_t ip, bool vectorize=false,
-      bool multithreaded=false)
+      size_t nthreads=1)
       {
       return make_pass(1,1,ip,make_shared<UnityRoots<Tfs,Cmplx<Tfs>>>(ip),
-        vectorize, multithreaded);
+        vectorize, nthreads);
       }
   };
 
@@ -384,8 +384,8 @@ template<typename Tfs> class pocketfft_c
     Tcpass<Tfs> plan;
 
   public:
-    explicit pocketfft_c(size_t n, bool vectorize=false, bool multithreaded=false)
-      : N(n), plan(cfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
+    explicit pocketfft_c(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(cfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
     size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize()+4096/sizeof(Cmplx<Tfs>); }
     size_t footprint() const { return plan->footprint(); }
@@ -450,8 +450,8 @@ template<typename Tfs> class pocketfft_r
     Trpass<Tfs> plan;
 
   public:
-    explicit pocketfft_r(size_t n, bool vectorize=false, bool multithreaded=false)
-      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
+    explicit pocketfft_r(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
     bool rowwise() const { return plan->rowwise(); }
     string describe() const { return plan->describe(); }
@@ -524,8 +524,8 @@ template<typename Tfs> class pocketfft_hartley
     Trpass<Tfs> plan;
 
   public:
-    explicit pocketfft_hartley(size_t n, bool vectorize=false, bool multithreaded=false)
-      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
+    explicit pocketfft_hartley(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
     string describe() const { return "hartley via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
@@ -569,8 +569,8 @@ template<typename Tfs> class pocketfft_fht
     Trpass<Tfs> plan;
 
   public:
-    explicit pocketfft_fht(size_t n, bool vectorize=false, bool multithreaded=false)
-      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
+    explicit pocketfft_fht(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
     string describe() const { return "fht via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
@@ -615,8 +615,8 @@ template<typename Tfs> class pocketfft_fftw
     Trpass<Tfs> plan;
 
   public:
-    explicit pocketfft_fftw(size_t n, bool vectorize=false, bool multithreaded=false)
-      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,multithreaded)) {}
+    explicit pocketfft_fftw(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
     string describe() const { return "fftw via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
@@ -682,8 +682,8 @@ template<typename T0> class T_dct1
 
   public:
     DUCC0_NOINLINE explicit T_dct1(size_t length, bool vectorize=false,
-      bool multithreaded=false)
-      : fftplan(2*(length-1), vectorize, multithreaded) {}
+      size_t nthreads=1)
+      : fftplan(2*(length-1), vectorize, nthreads) {}
 
     template<typename T> DUCC0_NOINLINE T *exec(T c[], T buf[], T0 fct, bool ortho,
       int /*type*/, bool /*cosine*/, size_t nthreads=1) const
@@ -727,8 +727,8 @@ template<typename T0> class T_dst1
 
   public:
     DUCC0_NOINLINE explicit T_dst1(size_t length, bool vectorize=false,
-      bool multithreaded=false)
-      : fftplan(2*(length+1), vectorize, multithreaded) {}
+      size_t nthreads=1)
+      : fftplan(2*(length+1), vectorize, nthreads) {}
 
     template<typename T> DUCC0_NOINLINE T *exec(T c[], T buf[], T0 fct,
       bool /*ortho*/, int /*type*/, bool /*cosine*/, size_t nthreads=1) const
@@ -767,8 +767,8 @@ template<typename T0> class T_dcst23
 
   public:
     DUCC0_NOINLINE explicit T_dcst23(size_t length, bool vectorize=false,
-      bool multithreaded=false)
-      : fftplan(length, vectorize, multithreaded), twiddle(length)
+      size_t nthreads=1)
+      : fftplan(length, vectorize, nthreads), twiddle(length)
       {
       UnityRoots<T0,Cmplx<T0>> tw(4*length);
       for (size_t i=0; i<length; ++i)
@@ -866,10 +866,10 @@ template<typename T0> class T_dcst4
 
   public:
     DUCC0_NOINLINE explicit T_dcst4(size_t length, bool vectorize=false,
-      bool multithreaded=false)
+      size_t nthreads=1)
       : N(length),
-        fft((N&1) ? nullptr : make_unique<pocketfft_c<T0>>(N/2, vectorize, multithreaded)),
-        rfft((N&1)? make_unique<pocketfft_r<T0>>(N, vectorize, multithreaded) : nullptr),
+        fft((N&1) ? nullptr : make_unique<pocketfft_c<T0>>(N/2, vectorize, nthreads)),
+        rfft((N&1)? make_unique<pocketfft_r<T0>>(N, vectorize, nthreads) : nullptr),
         C2((N&1) ? 0 : N/2),
         bufsz((N&1) ? (N+rfft->bufsize()) : (N+2*fft->bufsize()))
       {
