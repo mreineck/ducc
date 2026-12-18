@@ -283,14 +283,19 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false,
 #endif
   }
 
-/* Lines at a critical stride (a multiple of 4 KB apart) are gathered in tiles,
-   so that the input is read in long contiguous pieces. Returns the tile size
-   in bytes for lines of linebytes bytes. An array larger than the last-level
-   cache is read from memory: then as many lines as possible (the caller's
-   maximum), i.e. the longest pieces (7840U, 16384^2 f32 axis 0: 2.5-4x faster
-   than 16 lines). Otherwise the L2 size (per core); with several threads a
-   quarter of that, so that the tiles do not push the array out. With a large
-   L1 (Apple M: 128 KB) half of it, if that still holds 16 lines: the gathered
+/* Whether a stride of bytes is a multiple of align (a power of two). At a
+   multiple of 4 KB, all elements of a line fall into the same set of a 32 KB
+   L1 (the sets repeat every 4 KB); at a multiple of 1 KB into at most 4. */
+inline bool critical_stride(ptrdiff_t bytes, ptrdiff_t align)
+  { return (bytes&(align-1))==0; }
+
+/* Lines at a critical stride are gathered in tiles, so that the input is read
+   in long contiguous pieces. Returns the tile size in bytes for lines of
+   linebytes bytes. An array larger than the last-level cache is read from
+   memory: then as many lines as possible (the caller's maximum), i.e. the
+   longest pieces.  Otherwise the L2 size (per core); with several threads a
+   quarter of that, so that the tiles do not push the array out. With a large L1
+   (Apple M: 128 KB) half of it, if that still holds 16 lines: the gathered
    lines then stay in L1. */
 bool large_l1() { return cache_info().l1>=(size_t(128)<<10); }
 size_t critstride_tile(size_t linebytes, bool multithreaded, size_t arraybytes)
@@ -420,17 +425,6 @@ template<size_t N> class multi_iter
     ptrdiff_t stride_in() const { return cstr_i; }
     ptrdiff_t stride_out() const { return cstr_o; }
     size_t remaining() const { return rem; }
-    bool critical_stride_trans(size_t tsz) const
-      {
-      return ((abs<ptrdiff_t>(stride_in() *tsz)&4095)==0)
-          || ((abs<ptrdiff_t>(stride_out()*tsz)&4095)==0);
-      }
-    bool critical_stride_other(size_t tsz) const
-      {
-      if (unistride_i()==0) return false;  // it's just one transform
-      return ((abs<ptrdiff_t>(unistride_i()*tsz)&4095)==0)
-          || ((abs<ptrdiff_t>(unistride_o()*tsz)&4095)==0);
-      }
   };
 
 template<typename T, typename T0> class TmpStorage
@@ -652,28 +646,41 @@ template <typename T, size_t vlen> struct add_vec<Cmplx<T>, vlen>
 template <typename T, size_t vlen> using add_vec_t = typename add_vec<T, vlen>::type;
 
 template<typename Tin, typename Tout> bool critical_stride(const cfmav<Tin> &in,
-  const vfmav<Tout> &out, size_t axis)
+  const vfmav<Tout> &out, size_t axis, ptrdiff_t align)
   {
-  return (((in.stride(axis)*sizeof(Tin))&4095)==0)
-      || (((out.stride(axis)*sizeof(Tout))&4095)==0);
+  return critical_stride(in.stride(axis)*ptrdiff_t(sizeof(Tin)), align)
+      || critical_stride(out.stride(axis)*ptrdiff_t(sizeof(Tout)), align);
   }
 
 /* How many lines (of len elements of elbytes bytes) along axis to gather at
    once: a multiple of the SIMD width n_simul, for lines that fit into L2.
-   Lines at a critical stride: as many as fill a tile (at least 16); other
-   strided lines with 16-byte vectors and a large L1 (Apple M): at least a
-   cache line per row (else a group reads only a quarter of it, and the next
-   group reads it again). Larger bunches were slower otherwise (Ryzen 7840U,
-   f64 axis-0 FHT: up to 1.3x with AVX2, 1.2x with SSE2). */
+   Lines at a critical stride: as many as fill a tile (at least 16). Critical
+   are multiples of 4 KB, and multiples of 1 KB in an array larger than 3/4
+   of the last-level cache (with several threads 3/2): Ryzen 7840U, c2c,
+   (128,128,65) axis 0 0.64-0.69 of the time (f64), 0.75-0.82 (f32); 128^3
+   axis 1 0.70/0.78; (256,64,64) axis 1 0.66 on 1 and 8 threads; but 1.1x
+   slower in arrays of up to 8 MB (64^3 f64 axis 1), on 8 threads also at
+   16-17 MB. Also bunched so on one thread: lines whose rows lie in different
+   pages (>= 4 KB apart) of an array larger than the last-level cache, which
+   come from memory in pieces too short for the prefetchers (2000^2 axis 0:
+   0.84-0.86; on 8 threads 1.3-1.6x slower). Other strided lines with 16-byte
+   vectors and a large L1 (Apple M): at least a cache line per row (else a
+   group reads only a quarter of it, and the next group reads it again).
+   Larger bunches were slower otherwise (Ryzen 7840U, f64 axis-0 FHT: up to
+   1.3x with AVX2, 1.2x with SSE2). */
 template<typename T0, typename Tin, typename Tout> size_t lines_per_bunch(const cfmav<Tin> &in,
   const vfmav<Tout> &out, size_t axis, size_t len, size_t elbytes, size_t n_simul,
   bool multithreaded)
   {
   constexpr size_t nmax=64, cacheline=64;
-  if (critical_stride(in, out, axis))
+  bool same = static_cast<const void *>(in.data())==static_cast<const void *>(out.data());
+  size_t arraybytes = sizeof(Tin)*in.size() + (same ? 0 : sizeof(Tout)*out.size());
+  const size_t llc = cache_info().llc;
+  bool far = max(size_t(abs(in.stride(axis)))*sizeof(Tin), size_t(abs(out.stride(axis)))*sizeof(Tout))>=4096;
+  if (critical_stride(in, out, axis, 4096)
+   || (critical_stride(in, out, axis, 1024) && (4*arraybytes>(multithreaded ? 6 : 3)*llc))
+   || (far && (!multithreaded) && (arraybytes>llc)))
     {
-    bool same = static_cast<const void *>(in.data())==static_cast<const void *>(out.data());
-    size_t arraybytes = sizeof(Tin)*in.size() + (same ? 0 : sizeof(Tout)*out.size());
     size_t tile = critstride_tile(elbytes*len, multithreaded, arraybytes);
     return max<size_t>(16, min(nmax, tile/(elbytes*len)))/n_simul*n_simul;
     }
@@ -825,8 +832,11 @@ template<typename T> size_t fourstep_n1(const fmav_info &in, const fmav_info &ou
   size_t n = in.shape(axis);
   if ((in.ndim()<2) || (n<4096)) return 0;
   if (util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>)<2) return 0;
-  auto crit = [](ptrdiff_t str) { return ((str*ptrdiff_t(sizeof(Cmplx<T>)))&4095)==0; };
-  if (!(crit(in.stride(axis)) || crit(out.stride(axis)))) return 0;
+  // only at multiples of 4 KB: at 1-2 KB the bunched lines were 1.4-7x faster
+  // (4096x64 ... 16384x256 axis 0, 8 threads)
+  constexpr ptrdiff_t sz = sizeof(Cmplx<T>);
+  if (!(critical_stride(in.stride(axis)*sz, 4096) || critical_stride(out.stride(axis)*sz, 4096)))
+    return 0;
   return fourstep_split(n);
   }
 // (defined after the transforms of general_nd, which it uses)

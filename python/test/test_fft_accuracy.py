@@ -73,6 +73,10 @@ N-D (general_nd):
   (15, 15) axes (0, 1)     lines left over after the full-width groups at half
                            and quarter width (15 = 8+4+2+1), both kinds of axes
   (8, 72) axes (0, 1)      lines of an even length with a radix-9 pass (72: 8 9)
+  Bunches of 16-64 lines (lines_per_bunch) at a critical stride: multiples
+  of 4 KB (the four-step cases above, (20, 256) below), multiples of 1 KB only
+  in arrays of several MB; on one thread also strides of 4 KB and more in
+  arrays larger than the last-level cache. All take the same walk.
 Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   1..13, 6, 10, 12         rfftpR codelets 2,3,4,5,7,9,11,13 and multipass
   32 64 100 128 1024 4096 12288 4374 65536 100000 2^20
