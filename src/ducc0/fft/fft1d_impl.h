@@ -77,6 +77,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "ducc0/infra/aligned_array.h"
 #include "ducc0/infra/simd.h"
 #include "ducc0/infra/threading.h"
+#include "ducc0/infra/system.h"
 #include "ducc0/math/unity_roots.h"
 #include "ducc0/fft/fft.h"
 
@@ -1369,15 +1370,15 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
   MR_assert(ip>=1, "no zero-sized FFTs");
   if (vectorize && (l1==1) && (ido==1))  // a single transform of scalar data
     {
-    // With 2 and 3 threads the four steps only win once the single-thread SoA
-    // plan leaves the L2; from 4 threads on the pool's sync cost limits them,
-    // not a cache size.
-    constexpr size_t fourstep_min_1thread=131072, fourstep_min_threaded=36000;
-    const size_t l2 = cache_info().l2;
-    size_t fourstep_min_bytes = (nthreads==2) ? 2*l2+1 : (nthreads==3) ? l2+1
-                              : size_t(512)<<10;
-    if (((ip>=fourstep_min_1thread) && (ip%16!=0)) || ((nthreads>1)
-      && (ip>=fourstep_min_threaded) && (ip*sizeof(Cmplx<Tfs>)>=fourstep_min_bytes)))
+    /* On t>2 threads four steps cost about 2.3 single-thread transforms spread
+       over t threads plus three parallel regions; a single-thread transform
+       costs ~0.0135 ns per byte and log2(ip). */
+    constexpr size_t fourstep_min_1thread=131072;
+    const size_t bytes = ip*sizeof(Cmplx<Tfs>);
+    double t1 = 0.0135*double(bytes)*std::log2(double(ip)), nt=double(nthreads);
+    bool threaded = (nthreads==2) ? (bytes>2*cache_info().l2)
+      : (nthreads>2) && (t1*(1.-2.3/nt) > 3.*parallel_region_cost_ns(nthreads));
+    if (((ip>=fourstep_min_1thread) && (ip%16!=0)) || threaded)
       if (size_t n1=fourstep_split(ip))
         return make_shared<cfftp_fourstep<Tfs>>(n1, ip/n1, roots);
 #if DUCC0_GCC142_ICE  // the lambda below crashes GCC 14.2

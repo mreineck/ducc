@@ -54,8 +54,9 @@ Complex, single contiguous 1-D transforms (plan with vectorize=true):
                            to fuse it with the final step
 Four-step plan cfftp_fourstep (make_pass, vectorize, split N=n1*n2 with
 16<=n1<=n2; steps via general_axis): on one thread for N>=131072 with
-N%16 != 0; with several threads for N>=36000 and data of more than 2*L2
-(2 threads), more than L2 (3 threads), at least 512 KB (4 and more):
+N%16 != 0; on 2 threads for data of more than 2*L2, on 3 and more once the
+cost model says so (about 600 KB on 3, 300-400 KB on 4-8 threads; with the
+pool's parallel_region_cost_ns()):
   177147 (3^11), 354294    N%16 != 0, one thread (contiguous and strided)
   2^17, 75000              with 4 threads (75000 = 8*3*5^5: below 131072)
   10^6                     with 2 threads
@@ -77,6 +78,8 @@ N-D (general_nd):
   of 4 KB (the four-step cases above, (20, 256) below), multiples of 1 KB only
   in arrays of several MB; on one thread also strides of 4 KB and more in
   arrays larger than the last-level cache. All take the same walk.
+  (32, 32, 32), nthreads 2 lines spread over several threads (thread_count's
+                           cost model: from about 180 KB on 2 threads)
 Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   1..13, 6, 10, 12         rfftpR codelets 2,3,4,5,7,9,11,13 and multipass
   32 64 100 128 1024 4096 12288 4374 65536 100000 2^20
@@ -100,6 +103,8 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   (20, 256) axis 0, complex side contiguous along the axis
                            long double (vl=1): bunches of single lines at a
                            critical stride, never repacked in the array
+  (512, 128) axis 0, nthreads 2
+                           r2c lines spread over several threads (f32: 256 KB)
 DCT/DST/Hartley (fft.h; lengths len_r2r, odd and even, with primes 17, 127, 137):
   DCT-1 / DST-1 via a real FFT of length 2(N-1) / 2(N+1), types 2 and 3 via one
   of length N, type 4 via a complex FFT of length N/2 (N even) or a real FFT of
@@ -266,7 +271,8 @@ def test_c2c_fourstep(dtype, axes):
 @pmp("shape, axes", [((6, 1024), (1,)), ((6, 1024), (0, 1)), ((16, 60), (0,)),
                      ((16, 60), (1, 0)), ((33, 17), (0, 1)), ((5, 7, 9), (0, 2)),
                      ((5, 7, 9), (2, 1, 0)), ((15, 15), (0, 1)),
-                     ((8, 72), (0, 1))])
+                     ((8, 72), (0, 1)),
+                     ((32, 32, 32), (0, 1, 2))])
 @pmp("dtype", dtypes)
 def test_c2c_nd(shape, axes, dtype):
     x = crand(shape, dtype, 11)
@@ -336,7 +342,7 @@ def test_r2c_c2r_1d_threads(dtype):
 
 @pmp("shape, axis", [((3, 14), 1), ((3, 1000), 1), ((3, 1022), 1), ((3, 1024), 1),
                      ((3, 2048), 1), ((2, 20000), 1), ((2, 300000), 1), ((1000, 3), 0), ((17, 5), 0),
-                     ((20, 256), 0)])
+                     ((20, 256), 0), ((512, 128), 0)])
 @pmp("dtype", dtypes)
 def test_r2c_c2r_nd(shape, axis, dtype):
     rng = np.random.default_rng(5)

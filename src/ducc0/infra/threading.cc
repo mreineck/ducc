@@ -448,6 +448,8 @@ void resize_thread_pool(size_t nthreads_new)
   }
 size_t adjust_nthreads(size_t nthreads_in)
   { return get_active_pool()->adjust_nthreads(nthreads_in); }
+double parallel_region_cost_ns(size_t nthreads)
+  { return get_active_pool()->region_cost_ns(nthreads); }
 
 class Distribution
   {

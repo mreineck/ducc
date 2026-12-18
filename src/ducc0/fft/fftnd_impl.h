@@ -167,15 +167,32 @@ struct util // hack to avoid duplicate symbols
       MR_assert(ar.shape(ax)>0, "no zero-sized FFTs");
     }
 
+  /* A pass over data of the given size in cache costs about 0.1 ns per byte
+     on one thread (any dtype and kind). */
+  static double pass_time_ns(size_t bytes) { return 0.1*double(bytes); }
+  /* Of 1..tmax threads, the number t that minimises work/t plus the pool's
+     cost of a parallel region on t threads (convex in t). */
+  static size_t best_threads(double work_ns, size_t tmax)
+    {
+    size_t t=1;
+    for (double cur=work_ns; t<tmax; ++t)
+      {
+      double next = work_ns/double(t+1)+parallel_region_cost_ns(t+1);
+      if (next>=cur) break;
+      cur = next;
+      }
+    return t;
+    }
+  /* Threads for the transforms along axis: at most one per vlen lines. Each
+     line adds about 7 ns of walking (copies, plan call; lines of 4: half the
+     time). */
   static size_t thread_count (size_t nthreads, const fmav_info &info,
-    size_t axis, size_t vlen)
+    size_t axis, size_t vlen, size_t elbytes)
     {
     if (nthreads==1) return 1;
-    size_t size = info.size();
-    if (size<=32768) return 1;  // not worth opening a parallel region
-    size_t max_parallel = size / (info.shape(axis)*vlen);
-    size_t max_threads = adjust_nthreads(nthreads);
-    return std::max(size_t(1), std::min(max_parallel, max_threads));
+    size_t nlines = info.size()/info.shape(axis);
+    size_t tmax = std::min(nlines/vlen, adjust_nthreads(nthreads));
+    return best_threads(pass_time_ns(info.size()*elbytes)+7.*double(nlines), tmax);
     }
 
   /* DUCC0_FFT_TRACE set and not "0": the drivers print what they decide
@@ -810,7 +827,7 @@ DUCC0_NOINLINE void general_axis(const cfmav<T> &in, const vfmav<T> &out,
       });
     };
   // passed by reference: the closure is too big for std::function's inline storage
-  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T0>), std::ref(work));
+  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T0>, sizeof(T)), std::ref(work));
   }
 
 /* c2c along a strided axis as a four-step transform. Along an axis whose
@@ -831,7 +848,7 @@ template<typename T> size_t fourstep_n1(const fmav_info &in, const fmav_info &ou
   {
   size_t n = in.shape(axis);
   if ((in.ndim()<2) || (n<4096)) return 0;
-  if (util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>)<2) return 0;
+  if (util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>, sizeof(Cmplx<T>))<2) return 0;
   // only at multiples of 4 KB: at 1-2 KB the bunched lines were 1.4-7x faster
   // (4096x64 ... 16384x256 axis 0, 8 threads)
   constexpr ptrdiff_t sz = sizeof(Cmplx<T>);
@@ -1179,7 +1196,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
         }
       });
     };
-  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>), std::ref(work));
+  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>, sizeof(Tin)), std::ref(work));
   }
 template<typename T> DUCC0_NOINLINE void general_r2c(
   const cfmav<T> &in, const vfmav<Cmplx<T>> &out, size_t axis, bool forward, T fct,
@@ -1544,7 +1561,7 @@ template<typename Tplan, typename T0, typename T, typename Exec>
       walk_lines(it, storage, vlen, vlen, [&](auto &st, auto)
         { exec(it, in, out, st, *plan1, *plan2, fkernel); });
     };
-  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T0>), std::ref(work));
+  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T0>, sizeof(T)), std::ref(work));
   }
 
 struct [[maybe_unused]] ExecConv1R
