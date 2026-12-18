@@ -811,8 +811,9 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
          transform (src!=dst) reads src itself (first_). */
       auto factors = cfftpass<Tfs>::factorize(M);
       bool l2 = 4*N*sizeof(Tcs)<=cache_info().l2;
-      /* factorize puts a radix 9 last: move a radix 8 or 4 there instead, so
-         that it can be fused (but keep a power of two first). */
+      /* factorize sorts a radix 9 after an 8: move a radix 8 or 4 last instead,
+         so that it can be fused (but keep a power of two first). With a
+         factor 11 or more last, the last pass is not fused. */
       if (l2 && (factors.back()==9))
         for (size_t rr: {size_t(8), size_t(4)})
           if (auto it=find(factors.begin(), factors.end(), rr); (it!=factors.end())
@@ -2129,7 +2130,7 @@ template<typename Tfs> Trpass<Tfs> rfftpass<Tfs>::make_pass(size_t l1,
     /* via the complex transform of half the length (rfftp_complexify), which
        gets the complex plans (SoA, four steps, threads): with vectorize from
        4 SIMD widths on (measured: slower below), otherwise if it is long or
-       has factors the real passes lack (complex multipass, Bluestein) */
+       has factors above 5 */
     if (vectorize ? (ip>=4*fft1d_max_simdlen<Tfs>)
                   : ((ip>1000) && ((ip>10000) || (*max_element(factors.begin(), factors.end())>5))))
       return make_shared<rfftp_complexify<Tfs>>(ip, roots, vectorize, nthreads);
