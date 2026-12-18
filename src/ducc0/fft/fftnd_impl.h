@@ -167,6 +167,11 @@ struct util // hack to avoid duplicate symbols
       MR_assert(ar.shape(ax)>0, "no zero-sized FFTs");
     }
 
+  // the threads a single transform gets (nthreads==1 skips the lookup of
+  // the thread pool)
+  static size_t nthreads_1d(size_t nthreads)
+    { return (nthreads==1) ? 1 : adjust_nthreads(nthreads); }
+
   /* A pass over data of the given size in cache costs about 0.1 ns per byte
      on one thread (any dtype and kind). */
   static double pass_time_ns(size_t bytes) { return 0.1*double(bytes); }
@@ -866,20 +871,11 @@ template<typename T> void c2c_fourstep(const cfmav<Cmplx<T>> &in,
    the others work on out in place. c2c along a strided axis may run as a
    four-step transform (fourstep_n1). */
 template<typename Tplan, typename T, typename T0, typename Exec>
-DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
+DUCC0_NOINLINE void general_nd_axes(const cfmav<T> &in, const vfmav<T> &out,
   const shape_t &axes, T0 fct, size_t nthreads, const Exec &exec)
   {
   // a 1-D array: one transform, which gets all threads (its plan knows how many)
-  size_t nth1d = (in.ndim()==1) ? adjust_nthreads(nthreads) : 1;
-  if ((in.ndim()==1)&&(in.stride(0)==1)&&(out.stride(0)==1))
-    {
-    auto plan = get_plan<Tplan>(in.shape(0), true, nth1d);
-    if (util::trace())
-      util::trace_line("1-D contiguous, length "+to_string(in.shape(0))+", "
-        +to_string(nthreads)+" threads: "+plan->describe());
-    exec.exec_simple(in.data(), out.data(), *plan, fct, nthreads);
-    return;
-    }
+  size_t nth1d = (in.ndim()==1) ? util::nthreads_1d(nthreads) : 1;
   // Out of place, an axis that is contiguous in out but not in in goes last
   // (it then reads out), else one that is contiguous in in goes first.
   shape_t ax(axes);
@@ -919,6 +915,19 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
     general_axis(tin, out, ax[iax], *plan, *vplan, fct, nthreads, exec);
     fct = T0(1); // factor has been applied, use 1 for remaining axes
     }
+  }
+/* Calls for contiguous 1-D arrays are inlined into callers. */
+template<typename Tplan, typename T, typename T0, typename Exec>
+void general_nd(const cfmav<T> &in, const vfmav<T> &out,
+  const shape_t &axes, T0 fct, size_t nthreads, const Exec &exec)
+  {
+  if ((in.ndim()!=1)||(in.stride(0)!=1)||(out.stride(0)!=1))
+    return general_nd_axes<Tplan>(in, out, axes, fct, nthreads, exec);
+  auto plan = get_plan<Tplan>(in.shape(0), true, util::nthreads_1d(nthreads));
+  if (util::trace())
+    util::trace_line("1-D contiguous, length "+to_string(in.shape(0))+", "
+      +to_string(nthreads)+" threads: "+plan->describe());
+  exec.exec_simple(in.data(), out.data(), *plan, fct, nthreads);
   }
 
 /* Transforms one line, or one SIMD group of lines, at buf (scratch space tmp)
@@ -1117,7 +1126,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
   {
   size_t nth1d = (in.ndim()==1) ? nthreads : 1;
   size_t len = r2c ? in.shape(axis) : out.shape(axis), lenc=len/2+1;
-  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1, adjust_nthreads(nth1d));
+  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1, util::nthreads_1d(nth1d));
   if ((in.ndim()==1) && (in.stride(0)==1) && (out.stride(0)==1))  // directly in numpy layout?
     {
     if (util::trace())
@@ -1363,11 +1372,12 @@ template<typename T> DUCC0_NOINLINE void r2c(const cfmav<T> &in,
   const vfmav<complex<T>> &out, const shape_t &axes,
   bool forward, T fct, size_t nthreads)
   {
+  if (axes.size()==1)  // (checks once)
+    return r2c(in, out, axes[0], forward, fct, nthreads);
   bool inplace = in.data() == reinterpret_cast<const T*>(out.data());
   util::sanity_check_cr(out, in, inplace, axes);
   if (in.size()==0) return;
   r2c(in, out, axes.back(), forward, fct, nthreads);
-  if (axes.size()==1) return;
 
   auto newaxes = shape_t{axes.begin(), --axes.end()};
   c2c(out, out, newaxes, forward, T(1), nthreads);
