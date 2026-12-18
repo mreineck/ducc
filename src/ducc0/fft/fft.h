@@ -382,12 +382,14 @@ template<typename Tfs> class pocketfft_c
   private:
     size_t N;
     Tcpass<Tfs> plan;
+    size_t bufsz;  // stored: no virtual calls per transform
 
   public:
     explicit pocketfft_c(size_t n, bool vectorize=false, size_t nthreads=1)
-      : N(n), plan(cfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
+      : N(n), plan(cfftpass<Tfs>::make_pass(n,vectorize,nthreads)),
+        bufsz(N*plan->needs_copy()+plan->bufsize()+4096/sizeof(Cmplx<Tfs>)) {}
     size_t length() const { return N; }
-    size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize()+4096/sizeof(Cmplx<Tfs>); }
+    size_t bufsize() const { return bufsz; }
     size_t footprint() const { return plan->footprint(); }
     bool rowwise() const { return plan->rowwise(); }
     string describe() const { return plan->describe(); }

@@ -385,7 +385,8 @@ inline ducc_thread_pool *get_master_pool()
   return master_pool;
   }
 
-thread_local thread_pool *active_pool = get_master_pool();
+// thread_local initialization is different from static initialization
+thread_local thread_pool *active_pool = nullptr;
 
 thread_pool *set_active_pool(thread_pool *new_pool)
   { return std::exchange(active_pool, new_pool); }
