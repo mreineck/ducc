@@ -9,8 +9,9 @@ Miscellaneous notes on implementation details
    - Finding a smooth number >= n
    
      For complex transforms, optimal FFT lengths are composites of
-     2, 3, 5, 7, 11; for real transforms they should be composites of
-     2, 3, 5 only.
+     2, 3, 5, 7, 11; for real transforms they should be even composites of
+     2, 3, 5 only (an even real transform runs as a complex one of half the
+     length).
    
      First, we need an upper limit for the desired number; we can
      use 2*n here, since between n and 2*n there will always be a power of

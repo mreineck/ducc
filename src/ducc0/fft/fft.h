@@ -61,6 +61,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <memory>
 #include <cstdint>
 #include <vector>
+#include <string>
 #include <complex>
 #include <algorithm>
 #include "ducc0/infra/error_handling.h"
@@ -116,6 +117,7 @@ struct util1d // hack to avoid duplicate symbols
       }
     }
   // Returns the smallest composite of 2, 3, 5, 7 and 11 which is >= n.
+  // (Not 13: 13-smooth lengths were mostly slower than the next 11-smooth.)
   DUCC0_NOINLINE static size_t good_size_cmplx(size_t n)
     {
     if (n<=12) return n;
@@ -136,23 +138,28 @@ struct util1d // hack to avoid duplicate symbols
     return good_size_cmplx((n+required_factor-1)/required_factor) * required_factor;
     }
 
-  // Returns the smallest composite of 2, 3, 5 which is >= n.
+  // Returns the smallest even composite of 2, 3, 5 which is >= n. Even
+  // lengths run as complex transforms of half the length; single transforms
+  // of odd length were up to 1.7x slower.
   DUCC0_NOINLINE static size_t good_size_real(size_t n)
     {
-    if (n<=6) return n;
+    n = (n+1)/2;  // the half length
+    if (n<=6) return 2*n;
 
     size_t bestfac=2*n;  // guaranteed upper limit to the solution
     for (size_t f5=1; f5<bestfac; f5*=5)
-      if ((bestfac=iter23(n, f5, bestfac))==n) return n;
-    return bestfac;
+      if ((bestfac=iter23(n, f5, bestfac))==n) break;
+    return 2*bestfac;
     }
-  // Returns the smallest composite of 2, 3, 5,
-  // for which p*required_factor >= n.
+  // Returns the smallest even p*required_factor >= n, with p a composite of
+  // 2, 3, 5 (p need not be even if required_factor is).
   DUCC0_NOINLINE static size_t good_size_real(size_t n,
     size_t required_factor)
     {
     MR_assert(required_factor>=1, "required_factor must not be 0");
-    return good_size_real((n+required_factor-1)/required_factor) * required_factor;
+    size_t m = (n+required_factor-1)/required_factor;
+    return ((required_factor&1) ? good_size_real(m) : good_size_real(2*m)/2)
+      * required_factor;
     }
 
   DUCC0_NOINLINE static vector<size_t> prime_factors(size_t N)
@@ -211,24 +218,24 @@ template <typename Tfs> class cfftpass
     // true if a single transform of a contiguous line is faster than SIMD
     // over several lines (general_nd then transforms such lines one by one)
     virtual bool rowwise() const { return false; }
+    // the plan as text, see describe_tree (for DUCC0_FFT_TRACE)
+    virtual string describe() const = 0;
 
     static vector<size_t> factorize(size_t N)
       {
       MR_assert(N>0, "need a positive number");
       vector<size_t> factors;
       factors.reserve(15);
-      const bool odd = N&1;
       while ((N&7)==0)
         { factors.push_back(8); N>>=3; }
       while ((N&3)==0)
         { factors.push_back(4); N>>=2; }
       if ((N&1)==0)
         { factors.push_back(2); N>>=1; }
-      // radix 9 only for odd lengths: together with power-of-two factors it
-      // was slower than two radix-3 passes
-      if (odd)
-        while ((N%9)==0)
-          { factors.push_back(9); N/=9; }
+      // radix 9 rather than two radix-3 passes, also next to powers of two:
+      // one sweep fewer (Zen 4, c2c f64: 944784 0.78x, 1458000 0.83x)
+      while ((N%9)==0)
+        { factors.push_back(9); N/=9; }
       for (size_t divisor=3; divisor*divisor<=N; divisor+=2)
       while ((N%divisor)==0)
         {
@@ -243,12 +250,19 @@ template <typename Tfs> class cfftpass
       return factors;
       }
 
+    /* The plan for one pass of l1*ido transforms of length ip (l1==ido==1:
+       a whole transform). vectorize: whole transforms of scalar data, one at
+       a time (otherwise also SIMD data, several transforms in its lanes);
+       nthreads: the number of threads such a transform will run with (only
+       with vectorize). Passes that need transforms of other lengths ask
+       make_pass for them again. */
     static shared_ptr<cfftpass> make_pass(size_t l1, size_t ido, size_t ip,
-      const Troots<Tfs> &roots, bool vectorize=false);
-    static shared_ptr<cfftpass> make_pass(size_t ip, bool vectorize=false)
+      const Troots<Tfs> &roots, bool vectorize=false, size_t nthreads=1);
+    static shared_ptr<cfftpass> make_pass(size_t ip, bool vectorize=false,
+      size_t nthreads=1)
       {
       return make_pass(1,1,ip,make_shared<UnityRoots<Tfs,Cmplx<Tfs>>>(ip),
-        vectorize);
+        vectorize, nthreads);
       }
   };
 
@@ -276,6 +290,9 @@ template <typename Tfs> class rfftpass
     // whole transforms of scalar data in numpy layout (N/2+1 complex values),
     // out of place or in place, scaled by fct; conj: of the conjugate result
     // resp. input. false if the pass cannot do it.
+    // as cfftpass::rowwise and cfftpass::describe
+    virtual bool rowwise() const { return false; }
+    virtual string describe() const = 0;
     virtual bool exec_r2c(const Tfs * /*in*/, Cmplx<Tfs> * /*out*/, Tfs /*fct*/,
       bool /*conj*/, size_t /*nthreads*/) const
       { return false; }
@@ -309,11 +326,12 @@ template <typename Tfs> class rfftpass
       }
 
     static shared_ptr<rfftpass> make_pass(size_t l1, size_t ido, size_t ip,
-       const Troots<Tfs> &roots, bool vectorize=false);
-    static shared_ptr<rfftpass> make_pass(size_t ip, bool vectorize=false)
+       const Troots<Tfs> &roots, bool vectorize=false, size_t nthreads=1);
+    static shared_ptr<rfftpass> make_pass(size_t ip, bool vectorize=false,
+      size_t nthreads=1)
       {
       return make_pass(1,1,ip,make_shared<UnityRoots<Tfs,Cmplx<Tfs>>>(ip),
-        vectorize);
+        vectorize, nthreads);
       }
   };
 
@@ -370,14 +388,17 @@ template<typename Tfs> class pocketfft_c
   private:
     size_t N;
     Tcpass<Tfs> plan;
+    size_t bufsz;  // stored: no virtual calls per transform
 
   public:
-    explicit pocketfft_c(size_t n, bool vectorize=false)
-      : N(n), plan(cfftpass<Tfs>::make_pass(n,vectorize)) {}
+    explicit pocketfft_c(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(cfftpass<Tfs>::make_pass(n,vectorize,nthreads)),
+        bufsz(N*plan->needs_copy()+plan->bufsize()+4096/sizeof(Cmplx<Tfs>)) {}
     size_t length() const { return N; }
-    size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize()+4096/sizeof(Cmplx<Tfs>); }
+    size_t bufsize() const { return bufsz; }
     size_t footprint() const { return plan->footprint(); }
     bool rowwise() const { return plan->rowwise(); }
+    string describe() const { return plan->describe(); }
     template<typename Tfd> DUCC0_NOINLINE Cmplx<Tfd> *exec(Cmplx<Tfd> *in, Cmplx<Tfd> *buf,
       Tfs fct, bool fwd, size_t nthreads=1) const
       {
@@ -437,9 +458,11 @@ template<typename Tfs> class pocketfft_r
     Trpass<Tfs> plan;
 
   public:
-    explicit pocketfft_r(size_t n, bool vectorize=false)
-      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize)) {}
+    explicit pocketfft_r(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
+    bool rowwise() const { return plan->rowwise(); }
+    string describe() const { return plan->describe(); }
     size_t bufsize() const { return N*plan->needs_copy()+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
@@ -509,9 +532,10 @@ template<typename Tfs> class pocketfft_hartley
     Trpass<Tfs> plan;
 
   public:
-    explicit pocketfft_hartley(size_t n, bool vectorize=false)
-      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize)) {}
+    explicit pocketfft_hartley(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
+    string describe() const { return "hartley via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
@@ -553,9 +577,10 @@ template<typename Tfs> class pocketfft_fht
     Trpass<Tfs> plan;
 
   public:
-    explicit pocketfft_fht(size_t n, bool vectorize=false)
-      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize)) {}
+    explicit pocketfft_fht(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
+    string describe() const { return "fht via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
@@ -598,9 +623,10 @@ template<typename Tfs> class pocketfft_fftw
     Trpass<Tfs> plan;
 
   public:
-    explicit pocketfft_fftw(size_t n, bool vectorize=false)
-      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize)) {}
+    explicit pocketfft_fftw(size_t n, bool vectorize=false, size_t nthreads=1)
+      : N(n), plan(rfftpass<Tfs>::make_pass(n,vectorize,nthreads)) {}
     size_t length() const { return N; }
+    string describe() const { return "fftw via "+plan->describe(); }
     size_t bufsize() const { return N+plan->bufsize(); }
     size_t footprint() const { return plan->footprint(); }
     template<typename Tfd> DUCC0_NOINLINE Tfd *exec(Tfd *in, Tfd *buf, Tfs fct,
@@ -663,8 +689,9 @@ template<typename T0> class T_dct1
     pocketfft_r<T0> fftplan;
 
   public:
-    DUCC0_NOINLINE explicit T_dct1(size_t length, bool vectorize=false)
-      : fftplan(2*(length-1), vectorize) {}
+    DUCC0_NOINLINE explicit T_dct1(size_t length, bool vectorize=false,
+      size_t nthreads=1)
+      : fftplan(2*(length-1), vectorize, nthreads) {}
 
     template<typename T> DUCC0_NOINLINE T *exec(T c[], T buf[], T0 fct, bool ortho,
       int /*type*/, bool /*cosine*/, size_t nthreads=1) const
@@ -696,6 +723,7 @@ template<typename T0> class T_dct1
       }
 
     size_t length() const { return fftplan.length()/2+1; }
+    string describe() const { return "dct1 via "+fftplan.describe(); }
     size_t bufsize() const { return fftplan.length()+fftplan.bufsize(); }
     size_t footprint() const { return fftplan.footprint(); }
   };
@@ -706,8 +734,9 @@ template<typename T0> class T_dst1
     pocketfft_r<T0> fftplan;
 
   public:
-    DUCC0_NOINLINE explicit T_dst1(size_t length, bool vectorize=false)
-      : fftplan(2*(length+1), vectorize) {}
+    DUCC0_NOINLINE explicit T_dst1(size_t length, bool vectorize=false,
+      size_t nthreads=1)
+      : fftplan(2*(length+1), vectorize, nthreads) {}
 
     template<typename T> DUCC0_NOINLINE T *exec(T c[], T buf[], T0 fct,
       bool /*ortho*/, int /*type*/, bool /*cosine*/, size_t nthreads=1) const
@@ -733,6 +762,7 @@ template<typename T0> class T_dst1
       }
 
     size_t length() const { return fftplan.length()/2-1; }
+    string describe() const { return "dst1 via "+fftplan.describe(); }
     size_t bufsize() const { return fftplan.length()+fftplan.bufsize(); }
     size_t footprint() const { return fftplan.footprint(); }
   };
@@ -744,8 +774,9 @@ template<typename T0> class T_dcst23
     vector<T0> twiddle;
 
   public:
-    DUCC0_NOINLINE explicit T_dcst23(size_t length, bool vectorize=false)
-      : fftplan(length, vectorize), twiddle(length)
+    DUCC0_NOINLINE explicit T_dcst23(size_t length, bool vectorize=false,
+      size_t nthreads=1)
+      : fftplan(length, vectorize, nthreads), twiddle(length)
       {
       UnityRoots<T0,Cmplx<T0>> tw(4*length);
       for (size_t i=0; i<length; ++i)
@@ -826,6 +857,7 @@ template<typename T0> class T_dcst23
       }
 
     size_t length() const { return fftplan.length(); }
+    string describe() const { return "dcst23 via "+fftplan.describe(); }
     size_t bufsize() const { return fftplan.bufsize(); }
     size_t footprint() const
       { return fftplan.footprint() + twiddle.size()*sizeof(T0); }
@@ -841,10 +873,11 @@ template<typename T0> class T_dcst4
     size_t bufsz;
 
   public:
-    DUCC0_NOINLINE explicit T_dcst4(size_t length, bool vectorize=false)
+    DUCC0_NOINLINE explicit T_dcst4(size_t length, bool vectorize=false,
+      size_t nthreads=1)
       : N(length),
-        fft((N&1) ? nullptr : make_unique<pocketfft_c<T0>>(N/2, vectorize)),
-        rfft((N&1)? make_unique<pocketfft_r<T0>>(N, vectorize) : nullptr),
+        fft((N&1) ? nullptr : make_unique<pocketfft_c<T0>>(N/2, vectorize, nthreads)),
+        rfft((N&1)? make_unique<pocketfft_r<T0>>(N, vectorize, nthreads) : nullptr),
         C2((N&1) ? 0 : N/2),
         bufsz((N&1) ? (N+rfft->bufsize()) : (N+2*fft->bufsize()))
       {
@@ -943,6 +976,7 @@ template<typename T0> class T_dcst4
       }
 
     size_t length() const { return N; }
+    string describe() const { return "dcst4 via "+(fft ? fft->describe() : rfft->describe()); }
     size_t bufsize() const { return bufsz; }
     size_t footprint() const
       {
