@@ -707,13 +707,16 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
     size_t bufsz;
 
   public:
-    /* one transform per line in general_nd: at the full SIMD width from 128
-       on, and in registers with >=8 lanes and whole blocks (with fewer lanes
-       or an overlapping block, the per-line overhead outweighs it) */
+    /* one transform per line in general_nd: if N is divisible by 16 and the line
+       is long enough. Such a plan has all SIMD lanes (for float with 16 lanes:
+       from N=256 on); with fewer lanes than SIMD over lines it was up to 1.7x
+       slower. Minimum length: up to 32-byte vectors, SIMD over lines is faster
+       or equal for most shorter lines (Apple M4; Ryzen 7840U with SSE2, AVX2,
+       AVX-512). */
     virtual bool rowwise() const
       {
-      return ((vlen==fft1d_max_simdlen<Tfs>) && (N>=128))
-          || ((vlen>=8) && with_ct_M([](auto){}) && (M%vlen==0));
+      constexpr size_t minlen = (fft1d_max_simdlen<Tfs>*sizeof(Tfs)<=32) ? 513 : 64;
+      return (N>=minlen) && (N%16==0);
       }
 
   private:
