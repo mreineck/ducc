@@ -709,11 +709,16 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
   public:
     /* one transform per line in general_nd: at the full SIMD width from 128
        on, and in registers with >=8 lanes and whole blocks (with fewer lanes
-       or an overlapping block, the per-line overhead outweighs it) */
+       or an overlapping block, the per-line overhead outweighs it); only for
+       N = 2^a 3^b: with a factor 5 SIMD over lines was faster (Ryzen 7840U,
+       64 or 2^21/N lines, f64: 1.05-1.22x for N = 160 ... 5000, f32 out of cache) */
     virtual bool rowwise() const
       {
-      return ((vlen==fft1d_max_simdlen<Tfs>) && (N>=128))
-          || ((vlen>=8) && with_ct_M([](auto){}) && (M%vlen==0));
+      size_t m=N;
+      while ((m&1)==0) m>>=1;
+      while (m%3==0) m/=3;
+      return (m==1) && (((vlen==fft1d_max_simdlen<Tfs>) && (N>=128))
+          || ((vlen>=8) && with_ct_M([](auto){}) && (M%vlen==0)));
       }
 
   private:

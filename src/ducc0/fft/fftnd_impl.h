@@ -907,7 +907,7 @@ DUCC0_NOINLINE void general_nd_axes(const cfmav<T> &in, const vfmav<T> &out,
     size_t len=in.shape(ax[iax]);
     if ((!plan) || (len!=plan->length()))
       {
-      plan = get_plan<Tplan>(len, in.ndim()==1, nth1d);
+      plan = get_plan<Tplan>(len, in.ndim()==1);
       vplan = (in.ndim()==1) ? plan : get_plan<Tplan>(len, true);
       }
     if (util::trace())
@@ -1113,14 +1113,18 @@ struct ExecDcst
 
 /* r2c and c2r along one axis. Lines are gathered into buffers as in
    general_nd (SIMD over lv lines, at a critical stride in L2-sized tiles),
-   and the halfcomplex <-> complex repacking happens in the buffers, so that
-   the copies use the fast paths of copy_input/copy_output. The data buffer of
-   a group holds the real line (len) followed by the complex line (lenc). */
+   and the copies use the fast paths of copy_input/copy_output. The real line
+   of a group starts one element into its data buffer: read from the start of
+   the buffer, the halfcomplex result (r0, r1, i1, r2, i2, ...) is then the
+   complex line of numpy layout, once r0 has moved one element to the front
+   (and the imaginary parts of elements 0 and, for even len, len/2 are zero),
+   so that no repacking pass is needed. Single contiguous lines are
+   transformed in the arrays, in numpy layout. */
 template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void general_r2c_c2r(
   const cfmav<Tin> &in, const vfmav<Tout> &out, size_t axis, bool forward, T fct,
   size_t nthreads)
   {
-  size_t len = r2c ? in.shape(axis) : out.shape(axis), lenc=len/2+1;
+  size_t len = r2c ? in.shape(axis) : out.shape(axis);
   auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1, (in.ndim()==1) ? util::nthreads_1d(nthreads) : 1);
   if ((in.ndim()==1) && (in.stride(0)==1) && (out.stride(0)==1))  // directly in numpy layout?
     {
@@ -1131,7 +1135,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
     else plan->exec_c2r(in.data(), out.data(), fct, forward);
     return;
     }
-  size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
+  size_t blen = len+2+(len&1);  // len plus an element before and after; even
   // the lines are walked as in general_axis: single lines on the vectorised plan
   auto splan = (in.ndim()==1) ? plan : get_plan<pocketfft_r<T>>(len, true);
   if (util::trace())
@@ -1149,54 +1153,66 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
       util::trace_line("  lines: "+((n_simul==1) ? string("one at a time") : "SIMD over "
         +to_string(n_simul))+", "+to_string(n_bunch)+" per bunch, "
         +to_string(sched.num_threads())+" threads");
-    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, max(plan->bufsize(), splan->bufsize()),
+    // the transform buffer one element larger on each side: wherever the plan leaves
+    // the result, the element before and after it can be written
+    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, max(plan->bufsize(), splan->bufsize())+2,
       (n_bunch+vlen-1)/vlen, false);
     multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());
     walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
       {
       using T2 = typename decay_t<decltype(st)>::datatype;
-      T2 *dbuf=st.dataBuf(), *tbuf=st.transformBuf();
-      size_t dstr=st.data_stride();
-      auto cbuf = reinterpret_cast<Cmplx<T2> *>(dbuf+len+(len&1));
       const auto &lplan = is_same_v<T2,T> ? *splan : *plan;
+      if constexpr (is_same_v<T2,T>)  // a single contiguous line: in the arrays
+        if ((nvec==1) && (it.stride_in()==1) && (it.stride_out()==1))
+          {
+          if constexpr (r2c) lplan.exec_r2c(&in.raw(it.iofs(0)), &out.raw(it.oofs(0)), fct, forward);
+          else lplan.exec_c2r(&in.raw(it.iofs(0)), &out.raw(it.oofs(0)), fct, forward);
+          return;
+          }
+      T2 *dbuf=st.dataBuf(), *tbuf=st.transformBuf()+1;
+      size_t dstr=st.data_stride();
+      // fct on the halfcomplex line p (index 0 and the real parts), fi on the imaginary parts
+      const T fi = (r2c==forward) ? fct : -fct;
+      auto scale = [&](T2 *p)
+        {
+        if ((fct==T(1)) && (fi==T(1))) return;
+        p[0] *= fct;
+        size_t i=1;
+        for (; i+1<len; i+=2) { p[i]*=fct; p[i+1]*=fi; }
+        if (i<len) p[i] *= fct;
+        };
       if constexpr (r2c)
         {
-        if constexpr (is_same_v<T2,T>)  // a single contiguous line: repack straight into the array
-          if ((nvec==1) && (it.stride_out()==1)) cbuf = &out.raw(it.oofs(0));
-        copy_input(it, in, dbuf, nvec, dstr);
+        copy_input(it, in, dbuf+1, nvec, dstr);
+        T2 *res = dbuf+1;
         for (size_t k=0; k<nvec; ++k)
           {
-          auto res = lplan.exec(dbuf+k*dstr, tbuf, T(1), true);
-          auto cb = cbuf+k*(dstr/2);
-          cb[0].Set(res[0]*fct, T2(0));
-          size_t i=1, ii=1;
-          const T fi = forward ? fct : -fct;  // fct applied while repacking
-          for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i]*fct, res[i+1]*fi);
-          if (i<len) cb[ii].Set(res[i]*fct, T2(0));
+          // a single group from wherever the plan left it (the element before is free)
+          if (nvec==1) res = lplan.exec(res, tbuf, T(1), true);
+          else lplan.exec_copyback(dbuf+k*dstr+1, tbuf, T(1), true);
+          T2 *r = (nvec==1) ? res : dbuf+k*dstr+1;
+          scale(r);
+          r[-1] = r[0];  // halfcomplex -> numpy layout, see above
+          r[0] = T2(0);
+          if ((len&1)==0) r[len] = T2(0);
           }
-        copy_output(it, cbuf, out, nvec, dstr/2);
+        copy_output(it, reinterpret_cast<Cmplx<T2> *>(((nvec==1) ? res : dbuf+1)-1), out, nvec, dstr/2);
         }
       else
         {
-        const Cmplx<T2> *cin = cbuf;  // a single contiguous line: repack straight from the array
-        if constexpr (is_same_v<T2,T>)
-          if ((nvec==1) && (it.stride_in()==1)) cin = &in.raw(it.iofs(0));
-        if (cin==cbuf) copy_input(it, in, cbuf, nvec, dstr/2);
+        copy_input(it, in, reinterpret_cast<Cmplx<T2> *>(dbuf), nvec, dstr/2);
+        T2 *res = dbuf+1;
         for (size_t k=0; k<nvec; ++k)
           {
-          auto cb = cin+k*(dstr/2);
-          auto db = dbuf+k*dstr;
-          db[0] = cb[0].r*fct;
-          size_t i=1, ii=1;
-          const T fi = forward ? -fct : fct;  // fct applied while repacking
-          for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r*fct; db[i+1]=cb[ii].i*fi; }
-          if (i<len) db[i] = cb[ii].r*fct;
+          T2 *db = dbuf+k*dstr+1;
+          db[0] = db[-1];  // numpy layout -> halfcomplex, see above
+          scale(db);
           if (nvec==1)  // copy the result out from wherever the plan left it
-            dbuf = lplan.exec(db, tbuf, T(1), false);
+            res = lplan.exec(db, tbuf, T(1), false);
           else
             lplan.exec_copyback(db, tbuf, T(1), false);
           }
-        copy_output(it, dbuf, out, nvec, dstr);
+        copy_output(it, res, out, nvec, dstr);
         }
       });
     };
