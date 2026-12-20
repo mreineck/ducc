@@ -5,7 +5,13 @@ cmake_minimum_required(VERSION 3.30.3)
 project(${SKBUILD_PROJECT_NAME} LANGUAGES CXX)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
-set(CMAKE_CXX_STANDARD 23)
+
+if(DEFINED ENV{DUCC0_CPP17})
+    set(CMAKE_CXX_STANDARD 17)
+else()
+    set(CMAKE_CXX_STANDARD 20)
+endif()
+#set(CMAKE_CXX_STANDARD 17)   # TEMPORARY
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -38,7 +44,7 @@ set(CXX_SOURCES
     src/ducc0/math/wigner3j.cc src/ducc0/math/space_filling.cc
     src/ducc0/wgridder/wgridder_inst1.cc
     src/ducc0/wgridder/wgridder_inst2.cc src/ducc0/wgridder/wgridder_inst3.cc
-    src/ducc0/infra/string_utils.cc
+    src/ducc0/infra/string_utils.cc src/ducc0/infra/system.cc
     src/ducc0/infra/threading.cc src/ducc0/infra/mav.cc src/ducc0/sht/sht.cc)
 set(PYMOD_SOURCES
     python/nufft_pymod.cc python/fft_pymod.cc python/sht_pymod.cc
@@ -157,6 +163,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
     set (DUCC0_DEBUG_FLAGS -g)
     set (DUCC0_STRIP_FLAGS -s)
 endif()
+
+# Extra shenanigans for MSVC
+if(MSVC)
+    SET (COMP_OPTS ${COMP_OPTS} "/Zc:preprocessor")
+    SET (COMP_OPTS ${COMP_OPTS} "/Zc:__cplusplus")
+endif()
+
 SET (COMP_OPTS ${COMP_OPTS} ${DUCC0_WARN_FLAGS})
 
 if (OPTFLAGS MATCHES "^native")

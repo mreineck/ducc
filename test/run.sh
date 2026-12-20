@@ -5,12 +5,13 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 CXX="${CXX:-g++}"
-CXXFLAGS=(-std=c++23 -O1 -g -Isrc -DDUCC0_NAMESPACE=ducc0
+CXXFLAGS=(-std=c++20 -O1 -g -Isrc -DDUCC0_NAMESPACE=ducc0
           -fsanitize=address,undefined -fno-omit-frame-pointer)
 SOURCES=(
   src/ducc0/healpix/healpix_base.cc
   src/ducc0/infra/mav.cc
   src/ducc0/infra/threading.cc
+  src/ducc0/infra/system.cc
   src/ducc0/math/gl_integrator.cc
   src/ducc0/math/space_filling.cc
   src/ducc0/infra/string_utils.cc

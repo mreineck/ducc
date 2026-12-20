@@ -1,10 +1,11 @@
 /*
 This file is part of the ducc FFT library.
 
-Copyright (C) 2010-2025 Max-Planck-Society
+Copyright (C) 2010-2026 Max-Planck-Society
 Copyright (C) 2019 Peter Bell
+Copyright (C) 2026 Philipp Arras
 
-Authors: Martin Reinecke, Peter Bell
+Authors: Martin Reinecke, Philipp Arras, Peter Bell
 */
 
 /* SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0-or-later */
@@ -58,15 +59,16 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <numeric>
 #include <stdexcept>
 #include <memory>
 #include <vector>
 #include <complex>
 #include <algorithm>
+#include <mutex>
 #include "ducc0/infra/useful_macros.h"
 #include "ducc0/infra/error_handling.h"
 #include "ducc0/infra/threading.h"
+#include "ducc0/infra/system.h"
 #include "ducc0/infra/misc_utils.h"
 #include "ducc0/infra/simd.h"
 #include "ducc0/infra/mav.h"
@@ -188,7 +190,11 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false)
   static array<entry, nmax> cache{{{0,0,nullptr}}};
   static array<size_t, nmax> last_access{{0}};
   static size_t access_counter = 0;
-  static Mutex mut;
+  // CAUTION: we have to use "real" mutexes/lock_guards here to safeguard
+  // against concurrent calls from the outside world.
+  // Ducc's own LockGuard/Mutex classes may be no-ops if the code
+  // is compiled with DUCC0_NO_LOWLEVEL_THREADING.
+  static std::mutex mut;
 
   auto find_in_cache = [&]() -> shared_ptr<T>
     {
@@ -210,53 +216,84 @@ template<typename T> shared_ptr<T> get_plan(size_t length, bool vectorize=false)
     };
 
   {
-  LockGuard lock(mut);
+  std::lock_guard<std::mutex> lock(mut);
 
   auto p = find_in_cache();
   if (p) return p;
   }
   auto plan = make_shared<T>(length, vectorize);
-  size_t size_limit = size_t(1)<<20;  // crude limit, can be made more sophisticated
-  if (plan->footprint() > size_limit)  // too large for caching
+  // building a plan costs up to half a transform at every length (SIMD
+  // driver), so cache plans up to a total size
+  constexpr size_t budget = size_t(1)<<28;
+  if (plan->footprint() > budget)
     return plan;
   {
-  LockGuard lock(mut);
+  std::lock_guard<std::mutex> lock(mut);
 
   auto p = find_in_cache();
   if (p) return p;
 
-  size_t lru = 0;
-  for (size_t i=1; i<nmax; ++i)
-    if (last_access[i] < last_access[lru])
-      lru = i;
-
-  cache[lru] = {length,vectorize, plan};
-  last_access[lru] = ++access_counter;
+  // evict least recently used plans until the new one fits
+  size_t total = plan->footprint(), nused = 0;
+  for (const auto &e: cache)
+    if (e.ptr) { total += e.ptr->footprint(); ++nused; }
+  while ((total>budget) || (nused==nmax))
+    {
+    size_t lru = nmax;
+    for (size_t i=0; i<nmax; ++i)
+      if (cache[i].ptr && ((lru==nmax) || (last_access[i]<last_access[lru])))
+        lru = i;
+    total -= cache[lru].ptr->footprint(); --nused;
+    cache[lru] = {0, 0, nullptr};
+    }
+  size_t slot = 0;
+  while (cache[slot].ptr) ++slot;
+  cache[slot] = {length, vectorize, plan};
+  last_access[slot] = ++access_counter;
   }
   return plan;
 #endif
   }
 
+/* Lines at a critical stride (a multiple of 4 KB apart) are gathered in tiles,
+   so that the input is read in long contiguous pieces. Returns the tile size
+   in bytes for lines of linebytes bytes. An array larger than the last-level
+   cache is read from memory: then as many lines as possible (the caller's
+   maximum), i.e. the longest pieces (7840U, 16384^2 f32 axis 0: 2.5-4x faster
+   than 16 lines). Otherwise the L2 size (per core); with several threads a
+   quarter of that, so that the tiles do not push the array out. With a large
+   L1 (Apple M: 128 KB) half of it, if that still holds 16 lines: the gathered
+   lines then stay in L1. */
+bool large_l1() { return cache_info().l1>=(size_t(128)<<10); }
+size_t critstride_tile(size_t linebytes, bool multithreaded, size_t arraybytes)
+  {
+  const auto &c = cache_info();
+  if (arraybytes>c.llc) return ~size_t(0);
+  if (large_l1() && (c.l1/2>=16*linebytes)) return c.l1/2;
+  return multithreaded ? c.l2/4 : c.l2;
+  }
+
 template<size_t N> class multi_iter
   {
   private:
-    shape_t shp, pos;
-    stride_t str_i, str_o;
+    // the dimensions other than the active one, all in one allocation
+    struct dim_t { size_t shp, pos; ptrdiff_t str_i, str_o; };
+    vector<dim_t> d;
     size_t cshp_i, cshp_o, rem;
     ptrdiff_t cstr_i, cstr_o, sstr_i, sstr_o, p_ii, p_i[N], p_oi, p_o[N];
     bool uni_i, uni_o;
 
     void advance_i()
       {
-      for (size_t i=0; i<pos.size(); ++i)
+      for (auto &x: d)
         {
-        p_ii += str_i[i];
-        p_oi += str_o[i];
-        if (++pos[i] < shp[i])
+        p_ii += x.str_i;
+        p_oi += x.str_o;
+        if (++x.pos < x.shp)
           return;
-        pos[i] = 0;
-        p_ii -= ptrdiff_t(shp[i])*str_i[i];
-        p_oi -= ptrdiff_t(shp[i])*str_o[i];
+        x.pos = 0;
+        p_ii -= ptrdiff_t(x.shp)*x.str_i;
+        p_oi -= ptrdiff_t(x.shp)*x.str_o;
         }
       }
 
@@ -267,49 +304,37 @@ template<size_t N> class multi_iter
       {
       MR_assert(oarr.ndim()==iarr.ndim(), "dimension mismatch");
       MR_assert(iarr.ndim()>=1, "not enough dimensions");
+      MR_assert(idim<iarr.ndim(), "bad active dimension");
+      d.reserve(iarr.ndim());
+      for (size_t i=0; i<iarr.ndim(); ++i)
+        if (i!=idim)
+          {
+          MR_assert(iarr.shape(i)==oarr.shape(i), "shape mismatch");
+          d.push_back({iarr.shape(i), 0, iarr.stride(i), oarr.stride(i)});
+          }
       // Sort the extraneous dimensions in order of ascending output stride;
       // this should improve overall cache re-use and avoid clashes between
       // threads as much as possible.
-      shape_t idx(iarr.ndim());
-      iota(idx.begin(), idx.end(), 0);
-      sort(idx.begin(), idx.end(),
-        [&oarr](size_t i1, size_t i2) {return oarr.stride(i1) < oarr.stride(i2);});
-      for (auto i: idx)
-        if (i!=idim)
-          {
-          pos.push_back(0);
-          MR_assert(iarr.shape(i)==oarr.shape(i), "shape mismatch");
-          shp.push_back(iarr.shape(i));
-          str_i.push_back(iarr.stride(i));
-          str_o.push_back(oarr.stride(i));
-          }
-      MR_assert(idim<iarr.ndim(), "bad active dimension");
+      sort(d.begin(), d.end(), [](const dim_t &a, const dim_t &b) { return a.str_o<b.str_o; });
       cstr_i = iarr.stride(idim);
       cstr_o = oarr.stride(idim);
       cshp_i = iarr.shape(idim);
       cshp_o = oarr.shape(idim);
 
-// collapse unneeded dimensions
-      bool done = false;
-      while(!done)
+      // collapse unneeded dimensions
+      for (size_t i=1; i<d.size();)
+        if ((d[i].str_i == d[i-1].str_i*ptrdiff_t(d[i-1].shp))
+         && (d[i].str_o == d[i-1].str_o*ptrdiff_t(d[i-1].shp)))
+          {
+          d[i-1].shp *= d[i].shp;
+          d.erase(d.begin()+ptrdiff_t(i));
+          }
+        else
+          ++i;
+      if (!d.empty())
         {
-        done=true;
-        for (size_t i=1; i<shp.size(); ++i)
-          if ((str_i[i] == str_i[i-1]*ptrdiff_t(shp[i-1]))
-           && (str_o[i] == str_o[i-1]*ptrdiff_t(shp[i-1])))
-            {
-            shp[i-1] *= shp[i];
-            str_i.erase(str_i.begin()+ptrdiff_t(i));
-            str_o.erase(str_o.begin()+ptrdiff_t(i));
-            shp.erase(shp.begin()+ptrdiff_t(i));
-            pos.pop_back();
-            done=false;
-            }
-        }
-      if (pos.size()>0)
-        {
-        sstr_i = str_i[0];
-        sstr_o = str_o[0];
+        sstr_i = d[0].str_i;
+        sstr_o = d[0].str_o;
         }
 
       if (nshares==1) return;
@@ -323,13 +348,13 @@ template<size_t N> class multi_iter
         { rem=0; return; }
 
       size_t chunk = rem;
-      for (size_t i2=0, i=pos.size()-1; i2<pos.size(); ++i2,--i)
+      for (size_t i2=0, i=d.size()-1; i2<d.size(); ++i2,--i)
         {
-        chunk /= shp[i];
+        chunk /= d[i].shp;
         size_t n_advance = lo/chunk;
-        pos[i] += n_advance;
-        p_ii += ptrdiff_t(n_advance)*str_i[i];
-        p_oi += ptrdiff_t(n_advance)*str_o[i];
+        d[i].pos += n_advance;
+        p_ii += ptrdiff_t(n_advance)*d[i].str_i;
+        p_oi += ptrdiff_t(n_advance)*d[i].str_o;
         lo -= n_advance*chunk;
         }
       MR_assert(lo==0, "must not happen");
@@ -390,12 +415,13 @@ template<typename T, typename T0> class TmpStorage
     TmpStorage(size_t n_trafo, size_t bufsize_data, size_t bufsize_trafo,
                size_t n_simultaneous, bool inplace)
       {
-      if (inplace)
+      if (inplace)  // no data buffer
         {
         d.realloc(bufsize_trafo);
+        dofs = dstride = 0;
         return;
         }
-      constexpr auto vlen = native_simd<T0>::size();
+      constexpr auto vlen = fft1d_max_simdlen<T0>;
       size_t buffct = std::min(vlen, n_trafo);
       size_t datafct = std::min(vlen, n_trafo);
       if (n_trafo>=n_simultaneous*vlen) datafct = n_simultaneous*vlen;
@@ -429,229 +455,266 @@ template<typename T2, typename T, typename T0> class TmpStorage2
     size_t data_stride() const { return stg.data_stride(); }
   };
 
-template <simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<Cmplx<typename Tsimd::value_type>> &src, Cmplx<Tsimd> *DUCC0_RESTRICT dst)
+/* nvec, the number of groups of lines, is a size_t, or one_t for a single
+   group: then it is known at compile time, and the functions taking it get
+   their own instantiation for that case (without relying on the compiler to
+   specialise them). */
+using one_t = integral_constant<size_t,1>;
+
+/* Gather nvec groups of vlen lines of the input into SIMD buffers (group g at
+   dst+g*vstr, lane l of element i = element i of line g*vlen+l) and scatter
+   back. Three cases: lines adjacent in memory (plain vector loads/stores),
+   contiguous lines (vlen x vlen register transposes), general strides
+   (lane by lane). */
+template <DUCC0_SIMDLIKE Tsimd, typename Titer, typename Tn> DUCC0_NOINLINE void copy_input(const Titer &it,
+  const cfmav<Cmplx<typename Tsimd::value_type>> &src, Cmplx<Tsimd> * DUCC0_RESTRICT dst, Tn nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
   const Cmplx<typename Tsimd::value_type> * DUCC0_RESTRICT ptr = src.data();
-  for (size_t i=0; i<it.length_in(); ++i)
-#if 0
+  const size_t len = it.length_in();
+  if (it.uniform_i() && (it.unistride_i()==1))
     {
-    Cmplx<Tsimd> tmp;
-    for (size_t j=0; j<vlen; ++j)
-      {
-      tmp.r[j] = ptr[it.iofs(j,i)].r;
-      tmp.i[j] = ptr[it.iofs(j,i)].i;
-      }
-    dst[i] = tmp;
+    for (size_t i=0; i<len; ++i)
+      for (size_t j0=0; j0<nvec; ++j0)
+        dst[j0*vstr+i] = vload<Tsimd>(ptr+it.iofs_uni(j0*vlen,i));
+    return;
     }
-#else
-    for (size_t j=0; j<vlen; ++j)
-      {
-      dst[i].r[j] = ptr[it.iofs(j,i)].r;
-      dst[i].i[j] = ptr[it.iofs(j,i)].i;
-      }
-#endif
-  }
-
-template <simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<typename Tsimd::value_type> &src, Tsimd *DUCC0_RESTRICT dst)
-  {
-  constexpr auto vlen=Tsimd::size();
-  const typename Tsimd::value_type * DUCC0_RESTRICT ptr = src.data();
-  for (size_t i=0; i<it.length_in(); ++i)
-    {
-#if 0
-    Tsimd tmp;
-    for (size_t j=0; j<vlen; ++j)
-      tmp[j] = ptr[it.iofs(j,i)];
-    dst[i] = tmp;
-#else
-    for (size_t j=0; j<vlen; ++j)
-      dst[i][j] = ptr[it.iofs(j,i)];
-#endif
-    }
-  }
-
-template <typename Titer, typename T> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<T> &src, T *DUCC0_RESTRICT dst)
-  {
-  const T * DUCC0_RESTRICT ptr = src.data();
-  if (dst == &src.raw(it.iofs(0))) return;  // in-place
-  for (size_t i=0; i<it.length_in(); ++i)
-    dst[i] = ptr[it.iofs(i)];
-  }
-
-template<simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const Cmplx<Tsimd> *DUCC0_RESTRICT src, const vfmav<Cmplx<typename Tsimd::value_type>> &dst)
-  {
-  constexpr auto vlen=Tsimd::size();
-  Cmplx<typename Tsimd::value_type> * DUCC0_RESTRICT ptr = dst.data();
-  for (size_t i=0; i<it.length_out(); ++i)
-#if 0
-    {
-    Cmplx<Tsimd> tmp(src[i]);
-    for (size_t j=0; j<vlen; ++j)
-      ptr[it.oofs(j,i)].Set(tmp.r[j],tmp.i[j]);
-    }
-#else
-    for (size_t j=0; j<vlen; ++j)
-      ptr[it.oofs(j,i)].Set(src[i].r[j], src[i].i[j]);
-#endif
-  }
-
-template<simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const Tsimd *DUCC0_RESTRICT src, const vfmav<typename Tsimd::value_type> &dst)
-  {
-  constexpr auto vlen=Tsimd::size();
-  typename Tsimd::value_type * DUCC0_RESTRICT ptr = dst.data();
-  for (size_t i=0; i<it.length_out(); ++i)
-#if 0
-    {
-    Tsimd tmp = src[i];
-    for (size_t j=0; j<vlen; ++j)
-      ptr[it.oofs(j,i)] = tmp[j];
-    }
-#else
-    for (size_t j=0; j<vlen; ++j)
-      ptr[it.oofs(j,i)] = src[i][j];
-#endif
-  }
-
-template<typename T, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const T *DUCC0_RESTRICT src, const vfmav<T> &dst)
-  {
-  T * DUCC0_RESTRICT ptr=dst.data();
-  if (src == &dst.raw(it.oofs(0))) return;  // in-place
-  for (size_t i=0; i<it.length_out(); ++i)
-    ptr[it.oofs(i)] = src[i];
-  }
-template <simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<Cmplx<typename Tsimd::value_type>> &src, Cmplx<Tsimd> * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
-  {
-  constexpr auto vlen=Tsimd::size();
-  const Cmplx<typename Tsimd::value_type> * DUCC0_RESTRICT ptr = src.data();
-  for (size_t i=0; i<it.length_in(); ++i)
-    for (size_t j0=0; j0<nvec; ++j0)
-      {
-#if 0
-      Tsimd tmp[2];
-      for (size_t j1=0; j1<vlen; ++j1)
+  size_t i=0;
+  if (it.stride_in()==1)
+    for (; i+vlen<=len; i+=vlen)
+      for (size_t j0=0; j0<nvec; ++j0)
         {
-        tmp[0][j1] = ptr[it.iofs(j0*vlen+j1,i)].r;
-        tmp[1][j1] = ptr[it.iofs(j0*vlen+j1,i)].i;
+        array<Cmplx<Tsimd>,vlen> v;
+        for (size_t j1=0; j1<vlen; ++j1) v[j1] = vload<Tsimd>(ptr+it.iofs(j0*vlen+j1,i));
+        transpose(v);
+        for (size_t k=0; k<vlen; ++k) dst[j0*vstr+i+k] = v[k];
         }
-
-      dst[j0*vstr+i].r = tmp[0];
-      dst[j0*vstr+i].i = tmp[1];
-#else
+  for (; i<len; ++i)
+    for (size_t j0=0; j0<nvec; ++j0)
       for (size_t j1=0; j1<vlen; ++j1)
         {
         dst[j0*vstr+i].r[j1] = ptr[it.iofs(j0*vlen+j1,i)].r;
         dst[j0*vstr+i].i[j1] = ptr[it.iofs(j0*vlen+j1,i)].i;
         }
-#endif
-      }
   }
-template <typename T, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<Cmplx<T>> &src, Cmplx<T> * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
-  {
-  const Cmplx<T> * DUCC0_RESTRICT ptr = src.data();
-  for (size_t i=0; i<it.length_in(); ++i)
-    for (size_t j0=0; j0<nvec; ++j0)
-      dst[j0*vstr+i] = ptr[it.iofs(j0,i)];
-  }
-
-template <simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<typename Tsimd::value_type> &src, Tsimd * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
+template <DUCC0_SIMDLIKE Tsimd, typename Titer, typename Tn> DUCC0_NOINLINE void copy_input(const Titer &it,
+  const cfmav<typename Tsimd::value_type> &src, Tsimd * DUCC0_RESTRICT dst, Tn nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
   const typename Tsimd::value_type * DUCC0_RESTRICT ptr = src.data();
-  for (size_t i=0; i<it.length_in(); ++i)
+  const size_t len = it.length_in();
+  if (it.uniform_i() && (it.unistride_i()==1))
+    {
+    for (size_t i=0; i<len; ++i)
+      for (size_t j0=0; j0<nvec; ++j0)
+        dst[j0*vstr+i] = loadu<Tsimd>(ptr+it.iofs_uni(j0*vlen,i));
+    return;
+    }
+  size_t i=0;
+  if (it.stride_in()==1)
+    for (; i+vlen<=len; i+=vlen)
+      for (size_t j0=0; j0<nvec; ++j0)
+        {
+        array<Tsimd,vlen> v;
+        for (size_t j1=0; j1<vlen; ++j1) v[j1] = loadu<Tsimd>(ptr+it.iofs(j0*vlen+j1,i));
+        DUCC0_NAMESPACE::transpose(v);
+        for (size_t k=0; k<vlen; ++k) dst[j0*vstr+i+k] = v[k];
+        }
+  for (; i<len; ++i)
     for (size_t j0=0; j0<nvec; ++j0)
-      {
-#if 0
-      Tsimd tmp;
-      for (size_t j1=0; j1<vlen; ++j1)
-        tmp[j1] = ptr[it.iofs(j0*vlen+j1,i)];
-      dst[j0*vstr+i] = tmp;
-#else
       for (size_t j1=0; j1<vlen; ++j1)
         dst[j0*vstr+i][j1] = ptr[it.iofs(j0*vlen+j1,i)];
-#endif
-      }
   }
-
-template <typename T, typename Titer> DUCC0_NOINLINE void copy_input(const Titer &it,
-  const cfmav<T> &src, T * DUCC0_RESTRICT dst, size_t nvec, size_t vstr)
+template <typename T, typename Titer, typename Tn> DUCC0_NOINLINE void copy_input(const Titer &it,
+  const cfmav<T> &src, T * DUCC0_RESTRICT dst, Tn nvec, size_t vstr)
   {
   const T * DUCC0_RESTRICT ptr = src.data();
-  for (size_t i=0; i<it.length_in(); ++i)
+  if ((nvec==1) && (dst == &src.raw(it.iofs(0)))) return;  // in-place
+  const size_t len = it.length_in();
+  if (it.stride_in()==1)  // line by line, so that the copies vectorize
     for (size_t j0=0; j0<nvec; ++j0)
-      dst[j0*vstr+i] = ptr[it.iofs(j0,i)];
+      std::copy_n(ptr+it.iofs(j0,0), len, dst+j0*vstr);
+  else
+    for (size_t i=0; i<len; ++i)
+      for (size_t j0=0; j0<nvec; ++j0)
+        dst[j0*vstr+i] = ptr[it.iofs(j0,i)];
   }
+template <typename Tbuf, typename Titer, typename T> DUCC0_NOINLINE void copy_input(const Titer &it,
+  const cfmav<T> &src, Tbuf * DUCC0_RESTRICT dst)
+  { copy_input(it, src, dst, one_t(), 0); }
 
-template<simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const Cmplx<Tsimd> * DUCC0_RESTRICT src, const vfmav<Cmplx<typename Tsimd::value_type>> &dst, size_t nvec, size_t vstr)
+template<DUCC0_SIMDLIKE Tsimd, typename Titer, typename Tn> DUCC0_NOINLINE void copy_output(const Titer &it,
+  const Cmplx<Tsimd> * DUCC0_RESTRICT src, const vfmav<Cmplx<typename Tsimd::value_type>> &dst, Tn nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
   Cmplx<typename Tsimd::value_type> * DUCC0_RESTRICT ptr = dst.data();
-  for (size_t i=0; i<it.length_out(); ++i)
-#if 0
-    for (size_t j0=0; j0<nvec; ++j0)
-      {
-      Cmplx<Tsimd> tmp(src[j0*vstr+i]);
-      for (size_t j1=0; j1<vlen; ++j1)
-        ptr[it.oofs(j0*vlen+j1,i)].Set(tmp.r[j1],tmp.i[j1]);
-      }
-#else
+  const size_t len = it.length_out();
+  if (it.uniform_o() && (it.unistride_o()==1))
+    {
+    for (size_t i=0; i<len; ++i)
+      for (size_t j0=0; j0<nvec; ++j0)
+        vstore(src[j0*vstr+i], ptr+it.oofs_uni(j0*vlen,i));
+    return;
+    }
+  size_t i=0;
+  if (it.stride_out()==1)
+    for (; i+vlen<=len; i+=vlen)
+      for (size_t j0=0; j0<nvec; ++j0)
+        {
+        array<Cmplx<Tsimd>,vlen> v;
+        for (size_t k=0; k<vlen; ++k) v[k] = src[j0*vstr+i+k];
+        transpose(v);
+        for (size_t j1=0; j1<vlen; ++j1) vstore(v[j1], ptr+it.oofs(j0*vlen+j1,i));
+        }
+  for (; i<len; ++i)
     for (size_t j0=0; j0<nvec; ++j0)
       for (size_t j1=0; j1<vlen; ++j1)
         ptr[it.oofs(j0*vlen+j1,i)].Set(src[j0*vstr+i].r[j1],src[j0*vstr+i].i[j1]);
-#endif
   }
-template<typename T, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const Cmplx<T> * DUCC0_RESTRICT src, const vfmav<Cmplx<T>> &dst, size_t nvec, size_t vstr)
-  {
-  Cmplx<T> * DUCC0_RESTRICT ptr = dst.data();
-  for (size_t i=0; i<it.length_out(); ++i)
-    for (size_t j0=0; j0<nvec; ++j0)
-      ptr[it.oofs(j0,i)] = src[j0*vstr+i];
-  }
-template<simd_like Tsimd, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const Tsimd * DUCC0_RESTRICT src, const vfmav<typename Tsimd::value_type> &dst, size_t nvec, size_t vstr)
+template<DUCC0_SIMDLIKE Tsimd, typename Titer, typename Tn> DUCC0_NOINLINE void copy_output(const Titer &it,
+  const Tsimd * DUCC0_RESTRICT src, const vfmav<typename Tsimd::value_type> &dst, Tn nvec, size_t vstr)
   {
   constexpr auto vlen=Tsimd::size();
   typename Tsimd::value_type * DUCC0_RESTRICT ptr = dst.data();
-  for (size_t i=0; i<it.length_out(); ++i)
-#if 0
-    for (size_t j0=0; j0<nvec; ++j0)
-      {
-      Tsimd tmp(src[j0*vstr+i]);
-      for (size_t j1=0; j1<vlen; ++j1)
-        ptr[it.oofs(j0*vlen+j1,i)] = tmp[j1];
-      }
-#else
+  const size_t len = it.length_out();
+  if (it.uniform_o() && (it.unistride_o()==1))
+    {
+    for (size_t i=0; i<len; ++i)
+      for (size_t j0=0; j0<nvec; ++j0)
+        storeu(src[j0*vstr+i], ptr+it.oofs_uni(j0*vlen,i));
+    return;
+    }
+  size_t i=0;
+  if (it.stride_out()==1)
+    for (; i+vlen<=len; i+=vlen)
+      for (size_t j0=0; j0<nvec; ++j0)
+        {
+        array<Tsimd,vlen> v;
+        for (size_t k=0; k<vlen; ++k) v[k] = src[j0*vstr+i+k];
+        DUCC0_NAMESPACE::transpose(v);
+        for (size_t j1=0; j1<vlen; ++j1) storeu(v[j1], ptr+it.oofs(j0*vlen+j1,i));
+        }
+  for (; i<len; ++i)
     for (size_t j0=0; j0<nvec; ++j0)
       for (size_t j1=0; j1<vlen; ++j1)
         ptr[it.oofs(j0*vlen+j1,i)] = src[j0*vstr+i][j1];
-#endif
   }
-template<typename T, typename Titer> DUCC0_NOINLINE void copy_output(const Titer &it,
-  const T * DUCC0_RESTRICT src, const vfmav<T> &dst, size_t nvec, size_t vstr)
+template<typename T, typename Titer, typename Tn> DUCC0_NOINLINE void copy_output(const Titer &it,
+  const T * DUCC0_RESTRICT src, const vfmav<T> &dst, Tn nvec, size_t vstr)
   {
   T * DUCC0_RESTRICT ptr = dst.data();
-  for (size_t i=0; i<it.length_out(); ++i)
+  if ((nvec==1) && (src == &dst.raw(it.oofs(0)))) return;  // in-place
+  const size_t len = it.length_out();
+  if (it.stride_out()==1)  // line by line, so that the copies vectorize
     for (size_t j0=0; j0<nvec; ++j0)
-      ptr[it.oofs(j0,i)] = src[j0*vstr+i];
+      std::copy_n(src+j0*vstr, len, ptr+it.oofs(j0,0));
+  else
+    for (size_t i=0; i<len; ++i)
+      for (size_t j0=0; j0<nvec; ++j0)
+        ptr[it.oofs(j0,i)] = src[j0*vstr+i];
   }
-
+template<typename Tbuf, typename Titer, typename T> DUCC0_NOINLINE void copy_output(const Titer &it,
+  const Tbuf * DUCC0_RESTRICT src, const vfmav<T> &dst)
+  { copy_output(it, src, dst, one_t(), 0); }
 
 template <typename T, size_t vlen> struct add_vec
   { using type = typename simd_select<T, vlen>::type; };
 template <typename T, size_t vlen> struct add_vec<Cmplx<T>, vlen>
   { using type = Cmplx<typename simd_select<T, vlen>::type>; };
 template <typename T, size_t vlen> using add_vec_t = typename add_vec<T, vlen>::type;
+
+template<typename Tin, typename Tout> bool critical_stride(const cfmav<Tin> &in,
+  const vfmav<Tout> &out, size_t axis)
+  {
+  return (((in.stride(axis)*sizeof(Tin))&4095)==0)
+      || (((out.stride(axis)*sizeof(Tout))&4095)==0);
+  }
+
+/* How many lines (of len elements of elbytes bytes) along axis to gather at
+   once: a multiple of the SIMD width n_simul, for lines that fit into L2.
+   Lines at a critical stride: as many as fill a tile (at least 16); other
+   strided lines with 16-byte vectors and a large L1 (Apple M): at least a
+   cache line per row (else a group reads only a quarter of it, and the next
+   group reads it again). Larger bunches were slower otherwise (Ryzen 7840U,
+   f64 axis-0 FHT: up to 1.3x with AVX2, 1.2x with SSE2). */
+template<typename T0, typename Tin, typename Tout> size_t lines_per_bunch(const cfmav<Tin> &in,
+  const vfmav<Tout> &out, size_t axis, size_t len, size_t elbytes, size_t n_simul,
+  bool multithreaded)
+  {
+  constexpr size_t nmax=64, cacheline=64;
+  if (critical_stride(in, out, axis))
+    {
+    bool same = static_cast<const void *>(in.data())==static_cast<const void *>(out.data());
+    size_t arraybytes = sizeof(Tin)*in.size() + (same ? 0 : sizeof(Tout)*out.size());
+    size_t tile = critstride_tile(elbytes*len, multithreaded, arraybytes);
+    return max<size_t>(16, min(nmax, tile/(elbytes*len)))/n_simul*n_simul;
+    }
+  bool nostride = (in.stride(axis)==1) && (out.stride(axis)==1);
+  return (nostride || (sizeof(T0)*fft1d_max_simdlen<T0>>16) || !large_l1()) ? n_simul
+    : n_simul*max<size_t>(1, cacheline/(elbytes*n_simul));
+  }
+
+/* Walks the lines of it width by width, from the widest SIMD width lv<=n_simul
+   down to single lines: at each width, bunches of n_bunch lines as long as
+   that many are left, then groups of lv lines as long as that many are left;
+   the rest goes to the narrower widths.
+   group(st, nvec) transforms the nvec (size_t, or one_t for a single group)
+   groups of lv lines that it has just advanced over; st works on storage with
+   the SIMD type of width lv. */
+template<typename T, typename T0, typename Titer, typename Fgroup>
+void walk_lines(Titer &it, TmpStorage<T,T0> &storage, size_t n_simul, size_t n_bunch,
+  Fgroup &&group)
+  {
+  constexpr auto vlen = fft1d_max_simdlen<T0>;
+  auto lines = [&](auto lvc)
+    {
+    constexpr size_t lv = decltype(lvc)::value;
+    if constexpr ((lv>0) && ((lv==1) || simd_exists<T0,lv>))
+      {
+      if ((lv>n_simul) || (it.remaining()<lv)) return;
+      using T2 = typename conditional_t<(lv>1), add_vec<T,lv>, type_identity<T>>::type;
+      TmpStorage2<T2,T,T0> st(storage);
+      if (n_bunch>n_simul)
+        while (it.remaining()>=n_bunch)
+          { it.advance(n_bunch); group(st, n_bunch/lv); }
+      while (it.remaining()>=lv)
+        { it.advance(lv); group(st, one_t()); }
+      }
+    };
+#ifndef DUCC0_NO_SIMD
+  lines(integral_constant<size_t,vlen>());
+  lines(integral_constant<size_t,vlen/2>());
+  lines(integral_constant<size_t,vlen/4>());
+#endif
+  lines(integral_constant<size_t,1>());
+  }
+
+/* Gathers the nvec groups of lines that it has just advanced over into the
+   buffers of st, transforms them with exec, and scatters them back; a single
+   group (nvec is one_t) from wherever the plan left the result. inplace: a
+   single contiguous line, transformed in the output array. */
+template<typename Titer, typename T, typename T2, typename T0, typename Tplan, typename Exec,
+  typename Tn> DUCC0_NOINLINE void exec_lines(const Titer &it, const cfmav<T> &in,
+  const vfmav<T> &out, TmpStorage2<T2,T,T0> &st, const Tplan &plan, const Exec &exec, T0 fct,
+  Tn nvec, bool inplace, size_t nthreads)
+  {
+  constexpr bool single = is_same_v<Tn,one_t>;
+  if constexpr (single && is_same_v<T2,T>)
+    if (inplace)
+      {
+      T *buf = &out.raw(it.oofs(0));
+      if (in.data()!=out.data()) copy_input(it, in, buf, nvec, 0);
+      exec(plan, buf, st.transformBuf(), fct, true, nthreads);
+      return;
+      }
+  T2 *buf = st.dataBuf(), *res = buf;
+  size_t dstr = st.data_stride();
+  copy_input(it, in, buf, nvec, dstr);
+  for (size_t k=0; k<nvec; ++k)
+    res = exec(plan, buf+k*dstr, st.transformBuf(), fct, !single, nthreads);
+  copy_output(it, single ? res : buf, out, nvec, dstr);
+  }
+
 
 template<typename Tplan, typename T, typename T0, typename Exec>
 DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
@@ -673,267 +736,116 @@ DUCC0_NOINLINE void general_nd(const cfmav<T> &in, const vfmav<T> &out,
     if ((!plan) || (len!=plan->length()))
       {
       plan = get_plan<Tplan>(len, in.ndim()==1);
-      vplan = ((in.ndim()==1)||(len<300)||((len&3)!=0)) ?
-        plan : get_plan<Tplan>(len, true);
+      vplan = (in.ndim()==1) ? plan : get_plan<Tplan>(len, true);
       }
 
-    execParallel(util::thread_count(nthreads, in, axes[iax], native_simd<T0>::size()),
-      [&](Scheduler &sched)
+    auto work = [&](Scheduler &sched)
       {
-      constexpr auto vlen = native_simd<T0>::size();
-      constexpr size_t nmax = 16;
+      constexpr auto vlen = fft1d_max_simdlen<T0>;
+      constexpr size_t nmax = 64;
       const auto &tin(iax==0? in : out);
-      multi_iter<nmax> it(tin, out, axes[iax], sched.num_threads(), sched.thread_num());
+      multi_iter<64> it(tin, out, axes[iax], sched.num_threads(), sched.thread_num());  // not nmax: MSVC C++17 bug
 
-      // n_simul: vector size
-      // n_bunch: total size of bunch (multiple of n_simul)
-      size_t n_simul=1, n_bunch=1;
-      bool critstride = (((in.stride(axes[iax])*sizeof(T))&4095)==0)
-                     || (((out.stride(axes[iax])*sizeof(T))&4095)==0);
-      bool nostride = (in.stride(axes[iax])==1) && (out.stride(axes[iax])==1);
+      // decided by the array that is read: from the second axis on, that is out
+      bool nostride = (tin.stride(axes[iax])==1) && (out.stride(axes[iax])==1);
+      const size_t l2cache=cache_info().l2;
 
-      constexpr size_t l2cache=size_t(1)<<20;
-      constexpr size_t cacheline=64;
-
-      // working set size
+      // n_simul: SIMD width, n_bunch: lines gathered at once (a multiple of it).
+      // Contiguous lines: SIMD over only as many as fit into L2 (a line too
+      // long for L2 alone: one at a time, in place, on the vectorised plan).
+      // Strided lines: always SIMD over lines, also long ones (one at a time,
+      // they were up to 1.8x slower, at a critical stride up to 6.5x).
       auto wss = [&](size_t vl) { return sizeof(T)*(2*len*vl + plan->bufsize()); };
-      // is the FFT small enough to fit into L2 vectorized?
-      if (wss(1)>l2cache) // "long" FFT, don't execute more than one at the same time
-        {
-        n_simul=1;
-        if (critstride)  // make bunch large to reduce overall copy cost
-          {
-          n_bunch=n_simul;
-          while ((n_bunch<nmax) && (sizeof(T)*n_bunch<2*cacheline)) n_bunch*=2;
-          }
-        else if (nostride)  // simple scalar "in-place" transform
-          n_bunch=n_simul;
-        else  // we have some strides, use a medium-sized bunch
-          {
-          n_bunch=n_simul;
-          while ((n_bunch<nmax) && (sizeof(T)*n_bunch<cacheline)) n_bunch*=2;
-          }
-        }
-      else  // fairly small individual FFT, vectorizing probably beneficial
-        {
-        // if no stride, only vectorize up to a total size that still fits into L2
-        // if strided, always vectorize (TBC)
-        if (nostride)
-          {
-          n_simul = vlen;
-          while((n_simul>1) && (wss(n_simul)>l2cache)) n_simul /= 2;
-          }
-        else
-          n_simul = vlen;
-        if (critstride)  // make bunch large to reduce overall copy cost
-          {
-          n_bunch=n_simul;
-          while ((n_bunch<nmax) /*&& (sizeof(T)*n_bunch<2*cacheline)*/) n_bunch*=2;
-          }
-        else if (nostride)
-          n_bunch=n_simul;
-        else
-          {
-          n_bunch=n_simul;
-          if (n_simul==1)
-            while ((n_bunch<nmax) && (sizeof(T)*n_bunch<cacheline)) n_bunch*=2;
-          }
-        }
+      size_t n_simul = vlen;
+      if (nostride)
+        while ((n_simul>1) && (wss(n_simul)>l2cache)) n_simul /= 2;
+      size_t n_bunch = lines_per_bunch<T0>(tin, out, axes[iax], len, sizeof(T), n_simul, sched.num_threads()>1);
 
-      bool inplace = (in.stride(axes[iax])==1) && (out.stride(axes[iax])==1) && (n_bunch==1);
+      // Contiguous complex lines whose plan prefers it (cfftpass::rowwise) are
+      // transformed in place one at a time: faster than SIMD over lines, which
+      // needs register transposes here.
+      if constexpr (is_same_v<T,Cmplx<T0>>)
+        if (nostride && vplan->rowwise())
+          n_simul = n_bunch = 1;
+      bool inplace = nostride && (n_bunch==1);
       MR_assert(n_bunch<=nmax, "must not happen");
       TmpStorage<T,T0> storage(in.size()/len, len, max(plan->bufsize(),vplan->bufsize()), (n_bunch+vlen-1)/vlen, inplace);
 
-      // first, do all possible steps of size n_bunch, then n_simul
-      if (n_bunch>1)
+      walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
         {
-#ifndef DUCC0_NO_SIMD
-        if constexpr (vlen>1)
-          {
-          constexpr size_t lvlen = vlen;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
-        if constexpr ((vlen>2) && (simd_exists<T0,vlen/2>))
-          {
-          constexpr size_t lvlen = vlen/2;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
-        if constexpr ((vlen>4) && (simd_exists<T0,vlen/4>))
-          {
-          constexpr size_t lvlen = vlen/4;
-          if (n_simul>=lvlen)
-            {
-            if ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=n_bunch)
-                {
-                it.advance(n_bunch);
-                exec.exec_n(it, tin, out, storage2, *plan, fct, n_bunch/lvlen, nth1d);
-                }
-              }
-            }
-          if (n_simul==lvlen)
-            {
-            if (it.remaining()>=lvlen)
-              {
-              TmpStorage2<add_vec_t<T, lvlen>,T,T0> storage2(storage);
-              while (it.remaining()>=lvlen)
-                {
-                it.advance(lvlen);
-                exec(it, tin, out, storage2, *plan, fct, nth1d);
-                }
-              }
-            }
-          }
-#endif
-        {
-        TmpStorage2<T,T,T0> storage2(storage);
-        while ((n_bunch>n_simul) && (it.remaining()>=n_bunch))
-          {
-          it.advance(n_bunch);
-          exec.exec_n(it, tin, out, storage2, *vplan, fct, n_bunch, nth1d);
-          }
-        }
-        }
-        {
-        TmpStorage2<T,T,T0> storage2(storage);
-        while (it.remaining()>0)
-          {
-          it.advance(1);
-          exec(it, tin, out, storage2, *vplan, fct, nth1d, inplace);
-          }
-        }
-      });  // end of parallel region
+        constexpr bool simd = !is_same_v<typename decay_t<decltype(st)>::datatype, T>;
+        exec_lines(it, tin, out, st, simd ? *plan : *vplan, exec, fct, nvec, inplace, nth1d);
+        });
+      };
+    // passed by reference: the closure is too big for std::function's inline storage
+    execParallel(util::thread_count(nthreads, in, axes[iax], fft1d_max_simdlen<T0>), std::ref(work));
     fct = T0(1); // factor has been applied, use 1 for remaining axes
     }
   }
 
+/* Transforms one line, or one SIMD group of lines, at buf (scratch space tmp)
+   with the plan's own arguments args: plan.exec, the result is at the
+   returned pointer (buf or in tmp), or, if copyback, plan.exec_copyback, the
+   result is at buf. */
+template<typename Tplan, typename T, typename T0, typename... Args> DUCC0_ALWAYS_INLINE T *exec_line(
+  const Tplan &plan, T *buf, T *tmp, T0 fct, bool copyback, size_t nthreads, Args... args)
+  {
+  if (!copyback) return plan.exec(buf, tmp, fct, args..., nthreads);
+  plan.exec_copyback(buf, tmp, fct, args..., nthreads);
+  return buf;
+  }
+
+/* The transforms of general_nd: operator() transforms a line (see exec_line),
+   exec_simple a single contiguous 1-D array. */
 struct ExecC2C
   {
   bool forward;
 
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<Cmplx<T0>> &in,
-    const vfmav<Cmplx<T0>> &out, Tstorage &storage, const pocketfft_c<T0> &plan, T0 fct,
-    size_t nthreads, bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<Cmplx<T0>, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, forward, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, forward, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<Cmplx<T0>> &in,
-    const vfmav<Cmplx<T0>> &out, Tstorage &storage, const pocketfft_c<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, forward, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T> T *operator()(const pocketfft_c<T0> &plan, T *buf, T *tmp,
+    T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, forward); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
+    const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
+    size_t nthreads) const
+    { plan.exec_oop(in, out, fct, forward, nthreads); }
+  };
+
+/* ExecC2C, with output k of every line multiplied by tw[k] afterwards (the
+   twiddles of the first step of c2c_fourstep) */
+template<typename T0> struct ExecC2CTw
+  {
+  bool forward;
+  const vector<Cmplx<T0>> &w;
+
+  template <typename T> DUCC0_ALWAYS_INLINE void twiddle(T *p, size_t n) const
+    {
+    if (forward)
+      for (size_t k=0; k<n; ++k) p[k] = p[k].template special_mul<true>(w[k]);
+    else
+      for (size_t k=0; k<n; ++k) p[k] = p[k].template special_mul<false>(w[k]);
+    }
+  template <typename T> T *operator()(const pocketfft_c<T0> &plan, T *buf, T *tmp,
+    T0 fct, bool copyback, size_t nthreads) const
+    {
+    auto res = exec_line(plan, buf, tmp, fct, copyback, nthreads, forward);
+    twiddle(res, plan.length());
+    return res;
+    }
+  DUCC0_NOINLINE void exec_simple (
     const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
     size_t nthreads) const
     {
     if (in!=out) copy_n(in, plan.length(), out);
     plan.exec(out, fct, forward, nthreads);
+    twiddle(out, plan.length());
     }
   };
 
 struct [[maybe_unused]] ExecHartley
   {
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<T0> &in, const vfmav<T0> &out,
-    Tstorage &storage, const pocketfft_hartley<T0> &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const pocketfft_hartley<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T> T *operator()(const pocketfft_hartley<T0> &plan, T *buf,
+    T *tmp, T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const pocketfft_hartley<T0> &plan, T0 fct,
     size_t nthreads) const
@@ -945,38 +857,9 @@ struct [[maybe_unused]] ExecHartley
 
 struct [[maybe_unused]] ExecFHT
   {
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<T0> &in, const vfmav<T0> &out,
-    Tstorage &storage, const pocketfft_fht<T0> &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const pocketfft_fht<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T> T *operator()(const pocketfft_fht<T0> &plan, T *buf,
+    T *tmp, T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const pocketfft_fht<T0> &plan, T0 fct,
     size_t nthreads) const
@@ -990,38 +873,9 @@ struct [[maybe_unused]] ExecFFTW
   {
   bool forward;
 
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<T0> &in, const vfmav<T0> &out,
-    Tstorage &storage, const pocketfft_fftw<T0> &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, forward, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, forward, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const pocketfft_fftw<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, forward, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T> T *operator()(const pocketfft_fftw<T0> &plan, T *buf,
+    T *tmp, T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, forward); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const pocketfft_fftw<T0> &plan, T0 fct,
     size_t nthreads) const
@@ -1037,38 +891,9 @@ struct ExecDcst
   int type;
   bool cosine;
 
-  template <typename T0, typename Tstorage, typename Tplan, typename Titer>
-  DUCC0_NOINLINE void operator() (const Titer &it, const cfmav<T0> &in,
-    const vfmav <T0> &out, Tstorage &storage, const Tplan &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
-    {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        if (in.data()!=out.data())
-          copy_input(it, in, out.data()+it.oofs(0));
-        plan.exec_copyback(out.data()+it.oofs(0), storage.transformBuf(), fct, ortho, type, cosine, nthreads);
-        return;
-        }
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
-    auto res = plan.exec(buf2, buf1, fct, ortho, type, cosine, nthreads);
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Tplan, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const Tplan &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, ortho, type, cosine, nthreads);
-    copy_output(it, buf2, out, nvec, dstr);
-    }
+  template <typename T0, typename T, typename Tplan> T *operator()(const Tplan &plan, T *buf,
+    T *tmp, T0 fct, bool copyback, size_t nthreads) const
+    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, ortho, type, cosine); }
   template <typename T0, typename Tplan> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const Tplan &plan, T0 fct,
     size_t nthreads) const
@@ -1078,328 +903,111 @@ struct ExecDcst
     }
   };
 
+/* r2c and c2r along one axis. Lines are gathered into buffers as in
+   general_nd (SIMD over lv lines, at a critical stride in L2-sized tiles),
+   and the halfcomplex <-> complex repacking happens in the buffers, so that
+   the copies use the fast paths of copy_input/copy_output. The data buffer of
+   a group holds the real line (len) followed by the complex line (lenc). */
+template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void general_r2c_c2r(
+  const cfmav<Tin> &in, const vfmav<Tout> &out, size_t axis, bool forward, T fct,
+  size_t nthreads)
+  {
+  size_t nth1d = (in.ndim()==1) ? nthreads : 1;
+  size_t len = r2c ? in.shape(axis) : out.shape(axis), lenc=len/2+1;
+  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1);
+  if ((in.ndim()==1) && (in.stride(0)==1) && (out.stride(0)==1))  // directly in numpy layout?
+    {
+    if constexpr (r2c) plan->exec_r2c(in.data(), out.data(), fct, forward, nthreads);
+    else plan->exec_c2r(in.data(), out.data(), fct, forward, nthreads);
+    return;
+    }
+  size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
+  // contiguous lines whose SIMD group does not fit into L2: one at a time on
+  // the vectorised plan, splan (strided lines that long are still faster SIMD
+  // over lines, unlike in general_nd)
+  bool single = (in.stride(axis)==1) && (out.stride(axis)==1)
+    && (sizeof(T)*(fft1d_max_simdlen<T>*blen + plan->bufsize()) > cache_info().l2);
+  auto splan = single ? get_plan<pocketfft_r<T>>(len, true) : plan;
+  auto work = [&](Scheduler &sched) {
+    constexpr auto vlen = fft1d_max_simdlen<T>;
+    size_t n_simul = single ? 1 : vlen;
+    size_t n_bunch = single ? 1 : lines_per_bunch<T>(in, out, axis, len, sizeof(T), vlen, sched.num_threads()>1);
+    TmpStorage<T,T> storage(in.size()/in.shape(axis), blen, splan->bufsize(), (n_bunch+vlen-1)/vlen, false);
+    multi_iter<64> it(in, out, axis, sched.num_threads(), sched.thread_num());
+    walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
+      {
+      using T2 = typename decay_t<decltype(st)>::datatype;
+      T2 *dbuf=st.dataBuf(), *tbuf=st.transformBuf();
+      size_t dstr=st.data_stride();
+      auto cbuf = reinterpret_cast<Cmplx<T2> *>(dbuf+len+(len&1));
+      const auto &lplan = is_same_v<T2,T> ? *splan : *plan;
+      if constexpr (r2c)
+        {
+        if constexpr (is_same_v<T2,T>)  // a single contiguous line: repack straight into the array
+          if ((nvec==1) && (it.stride_out()==1)) cbuf = &out.raw(it.oofs(0));
+        copy_input(it, in, dbuf, nvec, dstr);
+        for (size_t k=0; k<nvec; ++k)
+          {
+          auto res = lplan.exec(dbuf+k*dstr, tbuf, T(1), true, nth1d);
+          auto cb = cbuf+k*(dstr/2);
+          cb[0].Set(res[0]*fct, T2(0));
+          size_t i=1, ii=1;
+          const T fi = forward ? fct : -fct;  // fct applied while repacking
+          for (; i<len-1; i+=2, ++ii) cb[ii].Set(res[i]*fct, res[i+1]*fi);
+          if (i<len) cb[ii].Set(res[i]*fct, T2(0));
+          }
+        copy_output(it, cbuf, out, nvec, dstr/2);
+        }
+      else
+        {
+        const Cmplx<T2> *cin = cbuf;  // a single contiguous line: repack straight from the array
+        if constexpr (is_same_v<T2,T>)
+          if ((nvec==1) && (it.stride_in()==1)) cin = &in.raw(it.iofs(0));
+        if (cin==cbuf) copy_input(it, in, cbuf, nvec, dstr/2);
+        for (size_t k=0; k<nvec; ++k)
+          {
+          auto cb = cin+k*(dstr/2);
+          auto db = dbuf+k*dstr;
+          db[0] = cb[0].r*fct;
+          size_t i=1, ii=1;
+          const T fi = forward ? -fct : fct;  // fct applied while repacking
+          for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r*fct; db[i+1]=cb[ii].i*fi; }
+          if (i<len) db[i] = cb[ii].r*fct;
+          if (nvec==1)  // copy the result out from wherever the plan left it
+            dbuf = lplan.exec(db, tbuf, T(1), false, nth1d);
+          else
+            lplan.exec_copyback(db, tbuf, T(1), false, nth1d);
+          }
+        copy_output(it, dbuf, out, nvec, dstr);
+        }
+      });
+    };
+  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>), std::ref(work));
+  }
 template<typename T> DUCC0_NOINLINE void general_r2c(
   const cfmav<T> &in, const vfmav<Cmplx<T>> &out, size_t axis, bool forward, T fct,
   size_t nthreads)
-  {
-  size_t nth1d = (in.ndim()==1) ? nthreads : 1;
-  auto plan = get_plan<pocketfft_r<T>>(in.shape(axis), in.ndim()==1);
-  size_t len=in.shape(axis);
-  execParallel(
-    util::thread_count(nthreads, in, axis, native_simd<T>::size()),
-    [&](Scheduler &sched) {
-    constexpr auto vlen = native_simd<T>::size();
-    TmpStorage<T,T> storage(in.size()/len, len, plan->bufsize(), 1, false);
-    multi_iter<vlen> it(in, out, axis, sched.num_threads(), sched.thread_num());
-#ifndef DUCC0_NO_SIMD
-    if constexpr (vlen>1)
-      {
-      TmpStorage2<add_vec_t<T, vlen>,T,T> storage2(storage);
-      auto dbuf = storage2.dataBuf();
-      auto tbuf = storage2.transformBuf();
-      while (it.remaining()>=vlen)
-        {
-        it.advance(vlen);
-        copy_input(it, in, dbuf);
-        auto res = plan->exec(dbuf, tbuf, fct, true, nth1d);
-        auto vout = out.data();
-        for (size_t j=0; j<vlen; ++j)
-          vout[it.oofs(j,0)].Set(res[0][j]);
-        size_t i=1, ii=1;
-        if (forward)
-          for (; i<len-1; i+=2, ++ii)
-            for (size_t j=0; j<vlen; ++j)
-              vout[it.oofs(j,ii)].Set(res[i][j], res[i+1][j]);
-        else
-          for (; i<len-1; i+=2, ++ii)
-            for (size_t j=0; j<vlen; ++j)
-              vout[it.oofs(j,ii)].Set(res[i][j], -res[i+1][j]);
-        if (i<len)
-          for (size_t j=0; j<vlen; ++j)
-            vout[it.oofs(j,ii)].Set(res[i][j]);
-        }
-      }
-    if constexpr (vlen>2)
-      if constexpr (simd_exists<T,vlen/2>)
-        if (it.remaining()>=vlen/2)
-          {
-          TmpStorage2<add_vec_t<T, vlen/2>,T,T> storage2(storage);
-          auto dbuf = storage2.dataBuf();
-          auto tbuf = storage2.transformBuf();
-          it.advance(vlen/2);
-          copy_input(it, in, dbuf);
-          auto res = plan->exec(dbuf, tbuf, fct, true, nth1d);
-          auto vout = out.data();
-          for (size_t j=0; j<vlen/2; ++j)
-            vout[it.oofs(j,0)].Set(res[0][j]);
-          size_t i=1, ii=1;
-          if (forward)
-            for (; i<len-1; i+=2, ++ii)
-              for (size_t j=0; j<vlen/2; ++j)
-                vout[it.oofs(j,ii)].Set(res[i][j], res[i+1][j]);
-          else
-            for (; i<len-1; i+=2, ++ii)
-              for (size_t j=0; j<vlen/2; ++j)
-                vout[it.oofs(j,ii)].Set(res[i][j], -res[i+1][j]);
-          if (i<len)
-            for (size_t j=0; j<vlen/2; ++j)
-              vout[it.oofs(j,ii)].Set(res[i][j]);
-          }
-    if constexpr (vlen>4)
-      if constexpr( simd_exists<T,vlen/4>)
-        if (it.remaining()>=vlen/4)
-          {
-          TmpStorage2<add_vec_t<T, vlen/4>,T,T> storage2(storage);
-          auto dbuf = storage2.dataBuf();
-          auto tbuf = storage2.transformBuf();
-          it.advance(vlen/4);
-          copy_input(it, in, dbuf);
-          auto res = plan->exec(dbuf, tbuf, fct, true, nth1d);
-          auto vout = out.data();
-          for (size_t j=0; j<vlen/4; ++j)
-            vout[it.oofs(j,0)].Set(res[0][j]);
-          size_t i=1, ii=1;
-          if (forward)
-            for (; i<len-1; i+=2, ++ii)
-              for (size_t j=0; j<vlen/4; ++j)
-                vout[it.oofs(j,ii)].Set(res[i][j], res[i+1][j]);
-          else
-            for (; i<len-1; i+=2, ++ii)
-              for (size_t j=0; j<vlen/4; ++j)
-                vout[it.oofs(j,ii)].Set(res[i][j], -res[i+1][j]);
-          if (i<len)
-            for (size_t j=0; j<vlen/4; ++j)
-              vout[it.oofs(j,ii)].Set(res[i][j]);
-          }
-#endif
-    {
-    TmpStorage2<T,T,T> storage2(storage);
-    auto dbuf = storage2.dataBuf();
-    auto tbuf = storage2.transformBuf();
-    while (it.remaining()>0)
-      {
-      it.advance(1);
-      copy_input(it, in, dbuf);
-      auto res = plan->exec(dbuf, tbuf, fct, true, nth1d);
-      auto vout = out.data();
-      vout[it.oofs(0)].Set(res[0]);
-      size_t i=1, ii=1;
-      if (forward)
-        for (; i<len-1; i+=2, ++ii)
-          vout[it.oofs(ii)].Set(res[i], res[i+1]);
-      else
-        for (; i<len-1; i+=2, ++ii)
-          vout[it.oofs(ii)].Set(res[i], -res[i+1]);
-      if (i<len)
-        vout[it.oofs(ii)].Set(res[i]);
-      }
-    }
-    });  // end of parallel region
-  }
+  { general_r2c_c2r<true,T>(in, out, axis, forward, fct, nthreads); }
 template<typename T> DUCC0_NOINLINE void general_c2r(
   const cfmav<Cmplx<T>> &in, const vfmav<T> &out, size_t axis, bool forward, T fct,
   size_t nthreads)
-  {
-  size_t nth1d = (in.ndim()==1) ? nthreads : 1;
-  auto plan = get_plan<pocketfft_r<T>>(out.shape(axis), in.ndim()==1);
-  size_t len=out.shape(axis);
-  execParallel(
-    util::thread_count(nthreads, in, axis, native_simd<T>::size()),
-    [&](Scheduler &sched) {
-      constexpr auto vlen = native_simd<T>::size();
-      TmpStorage<T,T> storage(out.size()/len, len, plan->bufsize(), 1, false);
-      multi_iter<vlen> it(in, out, axis, sched.num_threads(), sched.thread_num());
-#ifndef DUCC0_NO_SIMD
-      if constexpr (vlen>1)
-        {
-        TmpStorage2<add_vec_t<T, vlen>,T,T> storage2(storage);
-        auto dbuf = storage2.dataBuf();
-        auto tbuf = storage2.transformBuf();
-        while (it.remaining()>=vlen)
-          {
-          it.advance(vlen);
-          for (size_t j=0; j<vlen; ++j)
-            dbuf[0][j]=in.raw(it.iofs(j,0)).r;
-          {
-          size_t i=1, ii=1;
-          if (forward)
-            for (; i<len-1; i+=2, ++ii)
-              for (size_t j=0; j<vlen; ++j)
-                {
-                dbuf[i  ][j] =  in.raw(it.iofs(j,ii)).r;
-                dbuf[i+1][j] = -in.raw(it.iofs(j,ii)).i;
-                }
-          else
-            for (; i<len-1; i+=2, ++ii)
-              for (size_t j=0; j<vlen; ++j)
-                {
-                dbuf[i  ][j] = in.raw(it.iofs(j,ii)).r;
-                dbuf[i+1][j] = in.raw(it.iofs(j,ii)).i;
-                }
-          if (i<len)
-            for (size_t j=0; j<vlen; ++j)
-              dbuf[i][j] = in.raw(it.iofs(j,ii)).r;
-          }
-          auto res = plan->exec(dbuf, tbuf, fct, false, nth1d);
-          copy_output(it, res, out);
-          }
-        }
-      if constexpr (vlen>2)
-        if constexpr (simd_exists<T,vlen/2>)
-          if (it.remaining()>=vlen/2)
-            {
-            TmpStorage2<add_vec_t<T, vlen/2>,T,T> storage2(storage);
-            auto dbuf = storage2.dataBuf();
-            auto tbuf = storage2.transformBuf();
-            it.advance(vlen/2);
-            for (size_t j=0; j<vlen/2; ++j)
-              dbuf[0][j]=in.raw(it.iofs(j,0)).r;
-            {
-            size_t i=1, ii=1;
-            if (forward)
-              for (; i<len-1; i+=2, ++ii)
-                for (size_t j=0; j<vlen/2; ++j)
-                  {
-                  dbuf[i  ][j] =  in.raw(it.iofs(j,ii)).r;
-                  dbuf[i+1][j] = -in.raw(it.iofs(j,ii)).i;
-                  }
-            else
-              for (; i<len-1; i+=2, ++ii)
-                for (size_t j=0; j<vlen/2; ++j)
-                  {
-                  dbuf[i  ][j] = in.raw(it.iofs(j,ii)).r;
-                  dbuf[i+1][j] = in.raw(it.iofs(j,ii)).i;
-                  }
-            if (i<len)
-              for (size_t j=0; j<vlen/2; ++j)
-                dbuf[i][j] = in.raw(it.iofs(j,ii)).r;
-            }
-            auto res = plan->exec(dbuf, tbuf, fct, false, nth1d);
-            copy_output(it, res, out);
-            }
-      if constexpr (vlen>4)
-        if constexpr(simd_exists<T,vlen/4>)
-          if (it.remaining()>=vlen/4)
-            {
-            TmpStorage2<add_vec_t<T, vlen/4>,T,T> storage2(storage);
-            auto dbuf = storage2.dataBuf();
-            auto tbuf = storage2.transformBuf();
-            it.advance(vlen/4);
-            for (size_t j=0; j<vlen/4; ++j)
-              dbuf[0][j]=in.raw(it.iofs(j,0)).r;
-            {
-            size_t i=1, ii=1;
-            if (forward)
-              for (; i<len-1; i+=2, ++ii)
-                for (size_t j=0; j<vlen/4; ++j)
-                  {
-                  dbuf[i  ][j] =  in.raw(it.iofs(j,ii)).r;
-                  dbuf[i+1][j] = -in.raw(it.iofs(j,ii)).i;
-                  }
-            else
-              for (; i<len-1; i+=2, ++ii)
-                for (size_t j=0; j<vlen/4; ++j)
-                  {
-                  dbuf[i  ][j] = in.raw(it.iofs(j,ii)).r;
-                  dbuf[i+1][j] = in.raw(it.iofs(j,ii)).i;
-                  }
-            if (i<len)
-              for (size_t j=0; j<vlen/4; ++j)
-                dbuf[i][j] = in.raw(it.iofs(j,ii)).r;
-            }
-            auto res = plan->exec(dbuf, tbuf, fct, false, nth1d);
-            copy_output(it, res, out);
-            }
-#endif
-      {
-      TmpStorage2<T,T,T> storage2(storage);
-      auto dbuf = storage2.dataBuf();
-      auto tbuf = storage2.transformBuf();
-      while (it.remaining()>0)
-        {
-        it.advance(1);
-        dbuf[0]=in.raw(it.iofs(0)).r;
-        {
-        size_t i=1, ii=1;
-        if (forward)
-          for (; i<len-1; i+=2, ++ii)
-            {
-            dbuf[i  ] =  in.raw(it.iofs(ii)).r;
-            dbuf[i+1] = -in.raw(it.iofs(ii)).i;
-            }
-        else
-          for (; i<len-1; i+=2, ++ii)
-            {
-            dbuf[i  ] = in.raw(it.iofs(ii)).r;
-            dbuf[i+1] = in.raw(it.iofs(ii)).i;
-            }
-        if (i<len)
-          dbuf[i] = in.raw(it.iofs(ii)).r;
-        }
-        auto res = plan->exec(dbuf, tbuf, fct, false, nth1d);
-        copy_output(it, res, out);
-        }
-      }
-    });  // end of parallel region
-  }
+  { general_r2c_c2r<false,T>(in, out, axis, forward, fct, nthreads); }
 
 struct ExecR2R
   {
   bool r2c, forward;
 
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void operator() (
-    const Titer &it, const cfmav<T0> &in, const vfmav<T0> &out, Tstorage &storage,
-    const pocketfft_r<T0> &plan, T0 fct, size_t nthreads,
-    bool inplace=false) const
+  template <typename T0, typename T> T *operator()(const pocketfft_r<T0> &plan, T *buf, T *tmp,
+    T0 fct, bool copyback, size_t nthreads) const
     {
-    using T = typename Tstorage::datatype;
-    if constexpr(is_same<T0, T>::value)
-      if (inplace)
-        {
-        T *buf1=storage.transformBuf(), *buf2=out.data()+it.oofs(0);
-        if (in.data()!=buf2)
-          copy_input(it, in, buf2);
-        if ((!r2c) && forward)
-          for (size_t i=2; i<it.length_out(); i+=2)
-            buf2[i] = -buf2[i];
-        plan.exec_copyback(buf2, buf1, fct, r2c, nthreads);
-        if (r2c && (!forward))
-          for (size_t i=2; i<it.length_out(); i+=2)
-            buf2[i] = -buf2[i];
-        return;
-        }
-
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2);
     if ((!r2c) && forward)
-      for (size_t i=2; i<it.length_out(); i+=2)
-        buf2[i] = -buf2[i];
-    auto res = plan.exec(buf2, buf1, fct, r2c, nthreads);
+      for (size_t i=2; i<plan.length(); i+=2)
+        buf[i] = -buf[i];
+    auto res = exec_line(plan, buf, tmp, fct, copyback, nthreads, r2c);
     if (r2c && (!forward))
-      for (size_t i=2; i<it.length_out(); i+=2)
+      for (size_t i=2; i<plan.length(); i+=2)
         res[i] = -res[i];
-    copy_output(it, res, out);
-    }
-  template <typename T0, typename Tstorage, typename Titer> DUCC0_NOINLINE void exec_n (
-    const Titer &it, const cfmav<T0> &in,
-    const vfmav<T0> &out, Tstorage &storage, const pocketfft_r<T0> &plan, T0 fct, size_t nvec,
-    size_t nthreads) const
-    {
-    using T = typename Tstorage::datatype;
-    size_t dstr = storage.data_stride();
-    T *buf1=storage.transformBuf(), *buf2=storage.dataBuf();
-    copy_input(it, in, buf2, nvec, dstr);
-    if ((!r2c) && forward)
-      for (size_t k=0; k<nvec; ++k)
-        for (size_t i=2; i<it.length_out(); i+=2)
-          buf2[i+k*dstr] = -buf2[i+k*dstr];
-    for (size_t i=0; i<nvec; ++i)
-      plan.exec_copyback(buf2+i*dstr, buf1, fct, r2c, nthreads);
-    if (r2c && (!forward))
-      for (size_t k=0; k<nvec; ++k)
-        for (size_t i=2; i<it.length_out(); i+=2)
-          buf2[i+k*dstr] = -buf2[i+k*dstr];
-    copy_output(it, buf2, out, nvec, dstr);
+    return res;
     }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
     const T0 *in, T0 *out, const pocketfft_r<T0> &plan, T0 fct,
@@ -1425,6 +1033,96 @@ template<typename T> class Long1dPlan: public UnityRoots<T,complex<T>>
       : UnityRoots<T,complex<T>>(length) {}
   };
 
+/* c2c along a strided axis as a four-step transform. Along an axis whose
+   elements are a multiple of 4 KB apart, each line is read in pieces of a few
+   cache lines, which makes the transform memory-bound far above the cost of
+   the same transform along a contiguous axis. With n = n1*n2 the transform is
+   done in two steps of short lengths, which fit many more lines into the L2
+   tiles of general_nd, so the rows are read in long contiguous pieces:
+     1. for each j2: transforms of length n1 over the elements j2, j2+n2, ...;
+        output k1 is multiplied by w_n^(k1*j2)
+     2. transforms of length n2 over consecutive elements
+     3. element k1*n2+k2 now holds output k2*n1+k1: the hyperplanes along the
+        axis are permuted in place, cycle by cycle
+   Measured on a Ryzen 7 7840U with 8 threads: worth it from n=4096 on, and
+   only with several threads (one thread is compute-bound and loses). */
+template<typename T> size_t fourstep_n1(const fmav_info &in, const fmav_info &out,
+  size_t axis, size_t nthreads)
+  {
+  size_t n = in.shape(axis);
+  if ((in.ndim()<2) || (n<4096)) return 0;
+  if (util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T>)<2) return 0;
+  auto crit = [](ptrdiff_t str) { return ((str*ptrdiff_t(sizeof(Cmplx<T>)))&4095)==0; };
+  if (!(crit(in.stride(axis)) || crit(out.stride(axis)))) return 0;
+  for (size_t d=size_t(std::sqrt(double(n))); d>=16; --d)  // the most balanced split
+    if (n%d==0) return (n/d>=16) ? d : 0;
+  return 0;
+  }
+template<typename T> void c2c_fourstep(const cfmav<Cmplx<T>> &in,
+  const vfmav<Cmplx<T>> &out, size_t axis, size_t n1, bool forward, T fct,
+  size_t nthreads)
+  {
+  const size_t n=in.shape(axis), n2=n/n1, nd=in.ndim();
+  const ptrdiff_t si=in.stride(axis), so=out.stride(axis);
+  // step 1
+  UnityRoots<T,Cmplx<T>> roots(n);
+  shape_t shp1(in.shape());
+  shp1[axis] = n1;
+  auto stri(in.stride()), stro(out.stride());
+  stri[axis] = si*ptrdiff_t(n2);
+  stro[axis] = so*ptrdiff_t(n2);
+  vector<Cmplx<T>> tw(n1);
+  for (size_t j2=0; j2<n2; ++j2)
+    {
+    for (size_t k1=0; k1<n1; ++k1) tw[k1] = roots[k1*j2];
+    cfmav<Cmplx<T>> sub_in(in.data()+ptrdiff_t(j2)*si, shp1, stri);
+    vfmav<Cmplx<T>> sub_out(out.data()+ptrdiff_t(j2)*so, shp1, stro);
+    general_nd<pocketfft_c<T>>(sub_in, sub_out, {axis}, fct, nthreads, ExecC2CTw<T>{forward, tw});
+    }
+  // step 2: the axis split into (n1, n2), transforms along the second part
+  shape_t shp2;
+  auto str2 = out.stride();
+  str2.clear();
+  for (size_t i=0; i<nd; ++i)
+    {
+    if (i==axis)
+      { shp2.push_back(n1); str2.push_back(so*ptrdiff_t(n2)); shp2.push_back(n2); str2.push_back(so); }
+    else
+      { shp2.push_back(out.shape(i)); str2.push_back(out.stride(i)); }
+    }
+  vfmav<Cmplx<T>> v2(out.data(), shp2, str2);
+  general_nd<pocketfft_c<T>>(cfmav<Cmplx<T>>(v2), v2, {axis+1}, T(1), nthreads, ExecC2C{forward});
+  // step 3: hyperplane j must receive the content of plane src(j)
+  auto src = [n1,n2](size_t j) { return (j%n1)*n2 + j/n1; };
+  vector<size_t> leaders;  // smallest index of every cycle of length > 1
+  for (size_t i=0; i<n; ++i)
+    {
+    size_t j=src(i);
+    while (j>i) j=src(j);
+    if ((j==i) && (src(i)!=i)) leaders.push_back(i);
+    }
+  shape_t shpp;
+  auto strp = out.stride();
+  strp.clear();
+  for (size_t i=0; i<nd; ++i)
+    if (i!=axis) { shpp.push_back(out.shape(i)); strp.push_back(out.stride(i)); }
+  auto plane = [&](size_t j) { return vfmav<Cmplx<T>>(out.data()+ptrdiff_t(j)*so, shpp, strp); };
+  auto assign = [](Cmplx<T> &a, const Cmplx<T> &b) { a=b; };
+  execDynamic(leaders.size(), nthreads, 1, [&](Scheduler &sched)
+    {
+    vfmav<Cmplx<T>> tmp(shpp);
+    while (auto rng=sched.getNext())
+      for (auto c=rng.lo; c<rng.hi; ++c)
+        {
+        size_t i0=leaders[c], j=i0;
+        mav_apply(assign, 1, tmp, plane(i0));
+        for (size_t s2=src(j); s2!=i0; j=s2, s2=src(j))
+          mav_apply(assign, 1, plane(j), plane(s2));
+        mav_apply(assign, 1, plane(j), tmp);
+        }
+    });
+  }
+
 template<typename T> DUCC0_NOINLINE void c2c(const cfmav<complex<T>> &in,
   const vfmav<complex<T>> &out, const shape_t &axes, bool forward,
   T fct, size_t nthreads)
@@ -1432,10 +1130,32 @@ template<typename T> DUCC0_NOINLINE void c2c(const cfmav<complex<T>> &in,
   util::sanity_check_onetype(in, out, in.data()==out.data(), axes);
   if (in.size()==0) return;
 
+  // strided axes of length >= 4096 at a critical stride: four-step (see
+  // c2c_fourstep); then all axes one by one, in the given order
+  for (auto ax: axes)
+    if (fourstep_n1<T>(in, out, ax, nthreads))
+      {
+      const auto &in2(reinterpret_cast<const cfmav<Cmplx<T> >&>(in));
+      const auto &out2(reinterpret_cast<const vfmav<Cmplx<T> >&>(out));
+      bool first = true;
+      for (auto a: axes)
+        {
+        const auto &src(first ? in2 : cfmav<Cmplx<T>>(out2));
+        if (size_t n1=fourstep_n1<T>(src, out2, a, nthreads))
+          c2c_fourstep<T>(src, out2, a, n1, forward, first ? fct : T(1), nthreads);
+        else
+          general_nd<pocketfft_c<T>>(src, out2, {a}, first ? fct : T(1), nthreads, ExecC2C{forward});
+        first = false;
+        }
+      return;
+      }
+
   // special treatment for long 1D transforms (Bailey's algorithm)
   // TODO:
   //  - if not in-place and out has no critical stride, the "tmp" array can be avoided
-  if ((in.ndim()==1) && (in.shape(0)>=16384*((nthreads==1) ? 4 : 1)))
+  // (the SIMD single-transform plan is faster for lengths divisible by 16,
+  //  but it runs on one thread, so the 2-D route keeps multithreading)
+  if ((in.ndim()==1) && (in.shape(0)>=65536*2) && (((in.shape(0)&15)!=0) || (nthreads>1)))
     {
     size_t ip = in.shape(0);
     auto factors = util1d::prime_factors(ip);
@@ -1734,48 +1454,15 @@ template<typename Tplan, typename T0, typename T, typename Exec>
     fkernel(i) = kernel(i);
   plan1->exec(fkernel.data(), T0(1)/T0(l_in), true, nthreads);
 
-  execParallel(
-    util::thread_count(nthreads, in, axis, native_simd<T0>::size()),
-    [&](Scheduler &sched) {
-      constexpr auto vlen = native_simd<T0>::size();
+  auto work = [&](Scheduler &sched) {
+      constexpr auto vlen = fft1d_max_simdlen<T0>;
       TmpStorage<T,T0> storage(in.size()/l_in, l_in+l_out, bufsz, 1, false);
-      multi_iter<vlen> it(in, out, axis, sched.num_threads(), sched.thread_num());
-#ifndef DUCC0_NO_SIMD
-      if constexpr (vlen>1)
-        {
-        TmpStorage2<add_vec_t<T, vlen>,T,T0> storage2(storage);
-        while (it.remaining()>=vlen)
-          {
-          it.advance(vlen);
-          exec(it, in, out, storage2, *plan1, *plan2, fkernel);
-          }
-        }
-      if constexpr (vlen>2)
-        if constexpr (simd_exists<T,vlen/2>)
-          if (it.remaining()>=vlen/2)
-            {
-            TmpStorage2<add_vec_t<T, vlen/2>,T,T0> storage2(storage);
-            it.advance(vlen/2);
-            exec(it, in, out, storage2, *plan1, *plan2, fkernel);
-            }
-      if constexpr (vlen>4)
-        if constexpr (simd_exists<T,vlen/4>)
-          if (it.remaining()>=vlen/4)
-            {
-            TmpStorage2<add_vec_t<T, vlen/4>,T,T0> storage2(storage);
-            it.advance(vlen/4);
-            exec(it, in, out, storage2, *plan1, *plan2, fkernel);
-            }
-#endif
-      {
-      TmpStorage2<T,T,T0> storage2(storage);
-      while (it.remaining()>0)
-        {
-        it.advance(1);
-        exec(it, in, out, storage2, *plan1, *plan2, fkernel);
-        }
-      }
-    });  // end of parallel region
+      // not multi_iter<vlen>: MSVC C++17 bug with constexpr locals in nested lambdas
+      multi_iter<fft1d_max_simdlen<T0>> it(in, out, axis, sched.num_threads(), sched.thread_num());
+      walk_lines(it, storage, vlen, vlen, [&](auto &st, auto)
+        { exec(it, in, out, st, *plan1, *plan2, fkernel); });
+    };
+  execParallel(util::thread_count(nthreads, in, axis, fft1d_max_simdlen<T0>), std::ref(work));
   }
 
 struct [[maybe_unused]] ExecConv1R

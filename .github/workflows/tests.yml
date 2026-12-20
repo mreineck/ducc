@@ -11,12 +11,13 @@ on:
           - pybind11
           - nanobind
           - both
-      optimization:
-        description: Optimization
+      mode:
+        description: Test mode
         type: choice
         required: true
-        default: native
+        default: fast
         options:
+          - fast
           - native
           - portable
           - multiarch
@@ -24,7 +25,7 @@ on:
 
 jobs:
   test:
-    if: inputs.optimization != 'multiarch'
+    if: inputs.mode != 'fast' && inputs.mode != 'multiarch'
     name: >-
       ${{ matrix.platform.os }} /
       ${{ matrix.platform.python || '3.11' }}${{ matrix.platform.compiler && format(' ({0})', matrix.platform.compiler) || '' }} /
@@ -77,11 +78,15 @@ jobs:
             python: '3.14t'
           - os: windows-11-arm
             python: '3.15t'
+          - os: ubuntu-22.04
+            compiler: gcc-12
           - os: ubuntu-24.04
             compiler: intel
           - os: ubuntu-24.04
             compiler: clang
           - os: ubuntu-26.04
+          - os: ubuntu-22.04-arm
+            compiler: gcc-12
           - os: ubuntu-24.04-arm
           - os: ubuntu-26.04-arm
           - os: macos-15-intel
@@ -92,12 +97,12 @@ jobs:
           - os: windows-2025
           - os: windows-11-arm
         binding: ${{ fromJSON(inputs.binding == 'both' && '["pybind11","nanobind"]' || format('["{0}"]', inputs.binding)) }}
-        optimization: ${{ fromJSON(inputs.optimization == 'all' && '["native","portable"]' || format('["{0}"]', inputs.optimization)) }}
+        optimization: ${{ fromJSON(inputs.mode == 'all' && '["native","portable"]' || format('["{0}"]', inputs.mode)) }}
         exclude:
           - binding: nanobind
             optimization: portable
 
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
@@ -110,6 +115,14 @@ jobs:
 
       - name: Install dependencies
         run: python -m pip install --user --upgrade pytest numpy scipy
+
+      - name: Install GCC 12
+        if: matrix.platform.compiler == 'gcc-12'
+        run: |
+          sudo apt update
+          sudo apt install -y gcc-12 g++-12
+          echo "CC=gcc-12" >> "$GITHUB_ENV"
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
 
       - name: Install Intel compiler
         if: matrix.platform.compiler == 'intel'
@@ -146,8 +159,24 @@ jobs:
       - name: Run tests
         run: python -m pytest python/test -x
 
+  test-fast:
+    if: inputs.mode == 'fast'
+    name: ${{ matrix.platform.os }} / 3.11 / ${{ matrix.binding }} / fast
+    runs-on: ${{ matrix.platform.os }}
+    env:
+      DUCC0_OPTIMIZATION: native
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - os: ubuntu-26.04
+          - os: ubuntu-22.04
+            compiler: gcc-12
+        binding: ${{ fromJSON(inputs.binding == 'both' && '["pybind11","nanobind"]' || format('["{0}"]', inputs.binding)) }}
+    steps: *test-steps
+
   test-multiarch:
-    if: inputs.optimization == 'multiarch' || inputs.optimization == 'all'
+    if: inputs.mode == 'multiarch' || inputs.mode == 'all'
     name: ubuntu-26.04 / 3.11 / ${{ matrix.binding }} / multiarch
     runs-on: ubuntu-26.04
     env:
@@ -201,7 +230,7 @@ jobs:
           python -m pytest python/test -x
 
   test-pyodide:
-    if: inputs.optimization == 'portable' || inputs.optimization == 'all'
+    if: inputs.mode == 'portable' || inputs.mode == 'all'
     name: pyodide / 3.14 / ${{ matrix.binding }} / portable
     runs-on: ubuntu-26.04
     env:
@@ -240,7 +269,7 @@ jobs:
         run: python -m pytest python/test -x
 
   test-docker:
-    if: inputs.optimization == 'portable' || inputs.optimization == 'all'
+    if: inputs.mode == 'portable' || inputs.mode == 'all'
     name: i686 / 3.12 / ${{ matrix.binding }} / portable
     runs-on: ubuntu-24.04
     env:
