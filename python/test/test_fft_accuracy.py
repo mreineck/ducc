@@ -88,9 +88,11 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   137 139 411 1009         rfftpblue (prime factor >= 135)
   323 19043 (137*139)      generic radix / rfftpblue with ido > 1
   15 105 3125 15015        real multipass
-  2^20, nthreads 4         1-D r2c/c2r with threads: its complex FFT of length
-                           2^19 is a four-step plan, and the pair loops
-                           (for_pairs) run on its threads, too
+  2^20 78732 118098, nthreads 4
+                           1-D r2c/c2r with threads: its complex FFT of length
+                           N/2 (2^19, 2*3^9, 3^10) is a four-step plan (78732
+                           f32: not), and the pair loops (for_pairs) run on
+                           its threads, too
   N-D lines of 14 1000 1022 1024 2048 20000
                            real passes (1000, 1024, 2048, 14), complexify
                            without SIMD (1022 has factor 73, 20000 > 10000)
@@ -331,8 +333,8 @@ def test_r2c_c2r_1d(n, dtype):
 
 
 @pmp("dtype", dtypes)
-def test_r2c_c2r_1d_threads(dtype):
-    n = 2**20
+@pmp("n", [2**20, 78732, 118098])
+def test_r2c_c2r_1d_threads(dtype, n):
     rng = np.random.default_rng(n)
     x = (rng.random(n)-0.5).astype(dtype)
     check(fft.r2c(x, forward=True, nthreads=4), ref_r2c(x), dtype, n, f"r2c threads {n}")

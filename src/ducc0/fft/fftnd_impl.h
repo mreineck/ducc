@@ -753,7 +753,7 @@ void walk_lines(Titer &it, TmpStorage<T,T0> &storage, size_t n_simul, size_t n_b
 template<typename Titer, typename T, typename T2, typename T0, typename Tplan, typename Exec,
   typename Tn> DUCC0_NOINLINE void exec_lines(const Titer &it, const cfmav<T> &in,
   const vfmav<T> &out, TmpStorage2<T2,T,T0> &st, const Tplan &plan, const Exec &exec, T0 fct,
-  Tn nvec, bool inplace, size_t nthreads)
+  Tn nvec, bool inplace)
   {
   constexpr bool single = is_same_v<Tn,one_t>;
   if constexpr (single && is_same_v<T2,T>)
@@ -761,14 +761,14 @@ template<typename Titer, typename T, typename T2, typename T0, typename Tplan, t
       {
       T *buf = &out.raw(it.oofs(0));
       if (in.data()!=out.data()) copy_input(it, in, buf, nvec, 0);
-      exec(plan, buf, st.transformBuf(), fct, true, nthreads);
+      exec(plan, buf, st.transformBuf(), fct, true);
       return;
       }
   T2 *buf = st.dataBuf(), *res = buf;
   size_t dstr = st.data_stride();
   copy_input(it, in, buf, nvec, dstr);
   for (size_t k=0; k<nvec; ++k)
-    res = exec(plan, buf+k*dstr, st.transformBuf(), fct, !single, nthreads);
+    res = exec(plan, buf+k*dstr, st.transformBuf(), fct, !single);
   copy_output(it, single ? res : buf, out, nvec, dstr);
   }
 
@@ -794,14 +794,14 @@ template<typename T0, typename Tin, typename Tout> pair<size_t,size_t> line_grou
   }
 
 /* The transforms along axis of in, written to out: SIMD groups of lines on
-   plan, single lines on vplan. A 1-D array (one transform) runs it on nthreads
-   threads; otherwise the lines are spread over the threads. */
+   plan, single lines on vplan. A 1-D array (one transform) runs on the
+   threads of its plan; otherwise the lines are spread over the threads. */
 template<typename Tplan, typename T, typename T0, typename Exec>
 DUCC0_NOINLINE void general_axis(const cfmav<T> &in, const vfmav<T> &out,
   size_t axis, const Tplan &plan, const Tplan &vplan, T0 fct, size_t nthreads,
   const Exec &exec)
   {
-  const size_t len = in.shape(axis), nth1d = (in.ndim()==1) ? nthreads : 1;
+  const size_t len = in.shape(axis);
   auto work = [&](Scheduler &sched)
     {
     constexpr auto vlen = fft1d_max_simdlen<T0>;
@@ -828,7 +828,7 @@ DUCC0_NOINLINE void general_axis(const cfmav<T> &in, const vfmav<T> &out,
     walk_lines(it, storage, n_simul, n_bunch, [&](auto &st, auto nvec)
       {
       constexpr bool simd = !is_same_v<typename decay_t<decltype(st)>::datatype, T>;
-      exec_lines(it, in, out, st, simd ? plan : vplan, exec, fct, nvec, inplace, nth1d);
+      exec_lines(it, in, out, st, simd ? plan : vplan, exec, fct, nvec, inplace);
       });
     };
   // passed by reference: the closure is too big for std::function's inline storage
@@ -927,7 +927,7 @@ void general_nd(const cfmav<T> &in, const vfmav<T> &out,
   if (util::trace())
     util::trace_line("1-D contiguous, length "+to_string(in.shape(0))+", "
       +to_string(nthreads)+" threads: "+plan->describe());
-  exec.exec_simple(in.data(), out.data(), *plan, fct, nthreads);
+  exec.exec_simple(in.data(), out.data(), *plan, fct);
   }
 
 /* Transforms one line, or one SIMD group of lines, at buf (scratch space tmp)
@@ -935,10 +935,10 @@ void general_nd(const cfmav<T> &in, const vfmav<T> &out,
    returned pointer (buf or in tmp), or, if copyback, plan.exec_copyback, the
    result is at buf. */
 template<typename Tplan, typename T, typename T0, typename... Args> DUCC0_ALWAYS_INLINE T *exec_line(
-  const Tplan &plan, T *buf, T *tmp, T0 fct, bool copyback, size_t nthreads, Args... args)
+  const Tplan &plan, T *buf, T *tmp, T0 fct, bool copyback, Args... args)
   {
-  if (!copyback) return plan.exec(buf, tmp, fct, args..., nthreads);
-  plan.exec_copyback(buf, tmp, fct, args..., nthreads);
+  if (!copyback) return plan.exec(buf, tmp, fct, args...);
+  plan.exec_copyback(buf, tmp, fct, args...);
   return buf;
   }
 
@@ -949,12 +949,11 @@ struct ExecC2C
   bool forward;
 
   template <typename T0, typename T> T *operator()(const pocketfft_c<T0> &plan, T *buf, T *tmp,
-    T0 fct, bool copyback, size_t nthreads) const
-    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, forward); }
+    T0 fct, bool copyback) const
+    { return exec_line(plan, buf, tmp, fct, copyback, forward); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
-    const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
-    size_t nthreads) const
-    { plan.exec_oop(in, out, fct, forward, nthreads); }
+    const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct) const
+    { plan.exec_oop(in, out, fct, forward); }
   };
 
 /* ExecC2C, with output k of every line multiplied by tw[k] afterwards (the
@@ -972,18 +971,17 @@ template<typename T0> struct ExecC2CTw
       for (size_t k=0; k<n; ++k) p[k] = p[k].template special_mul<false>(w[k]);
     }
   template <typename T> T *operator()(const pocketfft_c<T0> &plan, T *buf, T *tmp,
-    T0 fct, bool copyback, size_t nthreads) const
+    T0 fct, bool copyback) const
     {
-    auto res = exec_line(plan, buf, tmp, fct, copyback, nthreads, forward);
+    auto res = exec_line(plan, buf, tmp, fct, copyback, forward);
     twiddle(res, plan.length());
     return res;
     }
   DUCC0_NOINLINE void exec_simple (
-    const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct,
-    size_t nthreads) const
+    const Cmplx<T0> *in, Cmplx<T0> *out, const pocketfft_c<T0> &plan, T0 fct) const
     {
     if (in!=out) copy_n(in, plan.length(), out);
-    plan.exec(out, fct, forward, nthreads);
+    plan.exec(out, fct, forward);
     twiddle(out, plan.length());
     }
   };
@@ -1056,28 +1054,26 @@ template<typename T> void c2c_fourstep(const cfmav<Cmplx<T>> &in,
 struct [[maybe_unused]] ExecHartley
   {
   template <typename T0, typename T> T *operator()(const pocketfft_hartley<T0> &plan, T *buf,
-    T *tmp, T0 fct, bool copyback, size_t nthreads) const
-    { return exec_line(plan, buf, tmp, fct, copyback, nthreads); }
+    T *tmp, T0 fct, bool copyback) const
+    { return exec_line(plan, buf, tmp, fct, copyback); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
-    const T0 *in, T0 *out, const pocketfft_hartley<T0> &plan, T0 fct,
-    size_t nthreads) const
+    const T0 *in, T0 *out, const pocketfft_hartley<T0> &plan, T0 fct) const
     {
     if (in!=out) copy_n(in, plan.length(), out);
-    plan.exec(out, fct, nthreads);
+    plan.exec(out, fct);
     }
   };
 
 struct [[maybe_unused]] ExecFHT
   {
   template <typename T0, typename T> T *operator()(const pocketfft_fht<T0> &plan, T *buf,
-    T *tmp, T0 fct, bool copyback, size_t nthreads) const
-    { return exec_line(plan, buf, tmp, fct, copyback, nthreads); }
+    T *tmp, T0 fct, bool copyback) const
+    { return exec_line(plan, buf, tmp, fct, copyback); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
-    const T0 *in, T0 *out, const pocketfft_fht<T0> &plan, T0 fct,
-    size_t nthreads) const
+    const T0 *in, T0 *out, const pocketfft_fht<T0> &plan, T0 fct) const
     {
     if (in!=out) copy_n(in, plan.length(), out);
-    plan.exec(out, fct, nthreads);
+    plan.exec(out, fct);
     }
   };
 
@@ -1086,14 +1082,13 @@ struct [[maybe_unused]] ExecFFTW
   bool forward;
 
   template <typename T0, typename T> T *operator()(const pocketfft_fftw<T0> &plan, T *buf,
-    T *tmp, T0 fct, bool copyback, size_t nthreads) const
-    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, forward); }
+    T *tmp, T0 fct, bool copyback) const
+    { return exec_line(plan, buf, tmp, fct, copyback, forward); }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
-    const T0 *in, T0 *out, const pocketfft_fftw<T0> &plan, T0 fct,
-    size_t nthreads) const
+    const T0 *in, T0 *out, const pocketfft_fftw<T0> &plan, T0 fct) const
     {
     if (in!=out) copy_n(in, plan.length(), out);
-    plan.exec(out, fct, forward, nthreads);
+    plan.exec(out, fct, forward);
     }
   };
 
@@ -1104,14 +1099,13 @@ struct ExecDcst
   bool cosine;
 
   template <typename T0, typename T, typename Tplan> T *operator()(const Tplan &plan, T *buf,
-    T *tmp, T0 fct, bool copyback, size_t nthreads) const
-    { return exec_line(plan, buf, tmp, fct, copyback, nthreads, ortho, type, cosine); }
+    T *tmp, T0 fct, bool copyback) const
+    { return exec_line(plan, buf, tmp, fct, copyback, ortho, type, cosine); }
   template <typename T0, typename Tplan> DUCC0_NOINLINE void exec_simple (
-    const T0 *in, T0 *out, const Tplan &plan, T0 fct,
-    size_t nthreads) const
+    const T0 *in, T0 *out, const Tplan &plan, T0 fct) const
     {
     if (in!=out) copy_n(in, plan.length(), out);
-    plan.exec(out, fct, ortho, type, cosine, nthreads);
+    plan.exec(out, fct, ortho, type, cosine);
     }
   };
 
@@ -1124,16 +1118,15 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
   const cfmav<Tin> &in, const vfmav<Tout> &out, size_t axis, bool forward, T fct,
   size_t nthreads)
   {
-  size_t nth1d = (in.ndim()==1) ? nthreads : 1;
   size_t len = r2c ? in.shape(axis) : out.shape(axis), lenc=len/2+1;
-  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1, util::nthreads_1d(nth1d));
+  auto plan = get_plan<pocketfft_r<T>>(len, in.ndim()==1, (in.ndim()==1) ? util::nthreads_1d(nthreads) : 1);
   if ((in.ndim()==1) && (in.stride(0)==1) && (out.stride(0)==1))  // directly in numpy layout?
     {
     if (util::trace())
       util::trace_line(string(r2c ? "r2c" : "c2r")+" 1-D contiguous, length "+to_string(len)
         +", "+to_string(nthreads)+" threads: "+plan->describe());
-    if constexpr (r2c) plan->exec_r2c(in.data(), out.data(), fct, forward, nthreads);
-    else plan->exec_c2r(in.data(), out.data(), fct, forward, nthreads);
+    if constexpr (r2c) plan->exec_r2c(in.data(), out.data(), fct, forward);
+    else plan->exec_c2r(in.data(), out.data(), fct, forward);
     return;
     }
   size_t blen = len+(len&1)+2*lenc;  // even, so that the complex part has an integral stride
@@ -1171,7 +1164,7 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
         copy_input(it, in, dbuf, nvec, dstr);
         for (size_t k=0; k<nvec; ++k)
           {
-          auto res = lplan.exec(dbuf+k*dstr, tbuf, T(1), true, nth1d);
+          auto res = lplan.exec(dbuf+k*dstr, tbuf, T(1), true);
           auto cb = cbuf+k*(dstr/2);
           cb[0].Set(res[0]*fct, T2(0));
           size_t i=1, ii=1;
@@ -1197,9 +1190,9 @@ template<bool r2c, typename T, typename Tin, typename Tout> DUCC0_NOINLINE void 
           for (; i<len-1; i+=2, ++ii) { db[i]=cb[ii].r*fct; db[i+1]=cb[ii].i*fi; }
           if (i<len) db[i] = cb[ii].r*fct;
           if (nvec==1)  // copy the result out from wherever the plan left it
-            dbuf = lplan.exec(db, tbuf, T(1), false, nth1d);
+            dbuf = lplan.exec(db, tbuf, T(1), false);
           else
-            lplan.exec_copyback(db, tbuf, T(1), false, nth1d);
+            lplan.exec_copyback(db, tbuf, T(1), false);
           }
         copy_output(it, dbuf, out, nvec, dstr);
         }
@@ -1221,26 +1214,25 @@ struct ExecR2R
   bool r2c, forward;
 
   template <typename T0, typename T> T *operator()(const pocketfft_r<T0> &plan, T *buf, T *tmp,
-    T0 fct, bool copyback, size_t nthreads) const
+    T0 fct, bool copyback) const
     {
     if ((!r2c) && forward)
       for (size_t i=2; i<plan.length(); i+=2)
         buf[i] = -buf[i];
-    auto res = exec_line(plan, buf, tmp, fct, copyback, nthreads, r2c);
+    auto res = exec_line(plan, buf, tmp, fct, copyback, r2c);
     if (r2c && (!forward))
       for (size_t i=2; i<plan.length(); i+=2)
         res[i] = -res[i];
     return res;
     }
   template <typename T0> DUCC0_NOINLINE void exec_simple (
-    const T0 *in, T0 *out, const pocketfft_r<T0> &plan, T0 fct,
-    size_t nthreads) const
+    const T0 *in, T0 *out, const pocketfft_r<T0> &plan, T0 fct) const
     {
     if (in!=out) copy_n(in, plan.length(), out);
     if ((!r2c) && forward)
       for (size_t i=2; i<plan.length(); i+=2)
         out[i] = -out[i];
-    plan.exec(out, fct, r2c, nthreads);
+    plan.exec(out, fct, r2c);
     if (r2c && (!forward))
       for (size_t i=2; i<plan.length(); i+=2)
         out[i] = -out[i];
@@ -1562,7 +1554,7 @@ template<typename Tplan, typename T0, typename T, typename Exec>
   vmav<T,1> fkernel({kernel.shape(0)}, UNINITIALIZED);
   for (size_t i=0; i<kernel.shape(0); ++i)
     fkernel(i) = kernel(i);
-  plan1->exec(fkernel.data(), T0(1)/T0(l_in), true, nthreads);
+  plan1->exec(fkernel.data(), T0(1)/T0(l_in), true);
 
   auto work = [&](Scheduler &sched) {
       constexpr auto vlen = fft1d_max_simdlen<T0>;

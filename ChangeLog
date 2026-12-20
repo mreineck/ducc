@@ -25,6 +25,10 @@
     limit; small transforms need fewer heap allocations per call.
   - New test of the accuracy of every algorithm path against an
     independent long double reference.
+  - C++ interface: the plan classes (pocketfft_c, pocketfft_r,
+    pocketfft_hartley, pocketfft_fht, pocketfft_fftw) take the number of
+    threads only in their constructor, which chooses the algorithm for it;
+    their exec*() functions no longer have an nthreads argument.
   - Known slower cases: r2c/c2r of 16384^2 double precision arrays with 8
     threads (1.4x), c2c along axis 0 of 4096^2 to 10000^2 double precision
     grids with 8 threads (1.1-1.3x), DST-1 of double precision length

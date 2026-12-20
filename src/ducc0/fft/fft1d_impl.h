@@ -2112,8 +2112,7 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
 
     rfftp_complexify(size_t N_, const Troots<Tfs> &roots, bool vectorize=false,
       size_t nthreads=1)
-      : N(N_), pass(cfftpass<Tfs>::make_pass(N/2, vectorize,
-          (N/2>=131072) ? nthreads : min<size_t>(nthreads, 3))), tw(N/4+1)
+      : N(N_), pass(cfftpass<Tfs>::make_pass(N/2, vectorize, nthreads)), tw(N/4+1)
       {
       size_t rfct = roots->size()/N;
       MR_assert(roots->size()==N*rfct, "mismatch");
