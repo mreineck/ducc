@@ -931,7 +931,8 @@ real : bool, optional
 Returns
 -------
 out : int
-    The smallest fast size >= n
+    The smallest fast size >= n: a composite of 2, 3, 5, 7, 11,
+    or, if `real` is True, an even composite of 2, 3, 5.
 
 )""";
 

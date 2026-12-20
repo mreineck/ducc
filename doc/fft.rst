@@ -7,12 +7,20 @@ Miscellaneous notes on implementation details
 1. Algorithm to determine good FFT sizes
 
    - Finding a smooth number >= n
-   
-     For complex transforms, optimal FFT lengths are composites of
-     2, 3, 5, 7, 11; for real transforms they should be even composites of
-     2, 3, 5 only (an even real transform runs as a complex one of half the
-     length).
-   
+
+     Optimal FFT lengths are 13-smooth numbers (there are specialized
+     passes for all these prime factors). Real-valued transforms of even
+     length are processed internally as complex ones of half the length
+     (except for short ones) and often have a performance advantage over
+     transforms of odd length.
+
+     good_size picks from a subset of these: for complex transforms,
+     composites of 2, 3, 5, 7, 11 (13-smooth lengths were mostly slower than
+     the next 11-smooth one); for real transforms, even composites of 2, 3,
+     5 only (single transforms of odd length were up to 1.7x slower). For
+     real transforms the search below is therefore done for the half length
+     ceil(n/2), and the result is doubled.
+
      First, we need an upper limit for the desired number; we can
      use 2*n here, since between n and 2*n there will always be a power of
      2, which by definition fulfils the smoothness criterion.
@@ -38,7 +46,7 @@ Miscellaneous notes on implementation details
      situations the required factor can be specified, and the code will
      enforce its presence by computing
    
-     good_size = required_factor * smooth_size(n+required_factor-1)/required_factor)
+     good_size = required_factor * smooth_size((n+required_factor-1)/required_factor)
    
      (where "/" represents integer division).
 
