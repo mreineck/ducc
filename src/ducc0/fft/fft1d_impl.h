@@ -2022,6 +2022,17 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
       if (res!=b) copy_n(res, M, b);
       }
     size_t numpy_bufsize() const { return N+pass->bufsize()+2*4096/sizeof(Tcs); }
+    /* f(lo, hi) on the pairs (i, N/2-i), lo<=i<hi, for all 1<=i<=N/4. If the
+       sub-transform runs on several threads, so do these loops: otherwise the
+       threads read their input from the cache of one core (Zen 4, c2r of
+       length 2^18 on 8 threads: 1.8x as long). */
+    template<typename F> void for_pairs(size_t nthreads, F &&f) const
+      {
+      const size_t end = N/4+1, nblk = (end-1+vl-1)/vl;  // in blocks of vl pairs
+      if ((nthreads==1) || (!pass->threaded())) return f(size_t(1), end);
+      execParallel(nblk, nthreads, [&](size_t lo, size_t hi)
+        { f(1+lo*vl, min(end, 1+hi*vl)); });
+      }
 
   public:
     /* r2c in numpy layout: the N real inputs are read as N/2 complex numbers,
@@ -2036,27 +2047,29 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
       auto r0 = out[0];
       out[0] = Tcs((r0.r+r0.i)*fct, 0);
       out[M] = Tcs((r0.r-r0.i)*fct, 0);
-      size_t i=1, xi=M-1;
-      if constexpr (havesimd)  // vl pairs (i, M-i) at a time; both loaded before either is stored
+      for_pairs(nthreads, [&](size_t i, size_t hi)
         {
-        using V = typename simd_select<Tfs,vl>::type;
-        for (; i+2*vl<=xi+2; i+=vl, xi-=vl)
+        if constexpr (havesimd)  // vl pairs at a time; both loaded before either is stored
           {
-          auto a=ldv<V>(out+i, false), b=ldv<V>(out+xi+1-vl, true), t=ldv<V>(tw.data()+i, false);
-          V er=a.r+b.r, ei=a.i-b.i, dr=a.i+b.i, di=b.r-a.r;
-          V xr=dr*t.r-di*t.i, xi_=dr*t.i+di*t.r;
-          stv(Cmplx<V>(f*(er+xr), fs*(ei+xi_)), out+i, false);
-          stv(Cmplx<V>(f*(er-xr), fs*(xi_-ei)), out+xi+1-vl, true);
+          using V = typename simd_select<Tfs,vl>::type;
+          for (size_t xi=M-i; (i+vl<=hi) && (i+2*vl<=xi+2); i+=vl, xi-=vl)
+            {
+            auto a=ldv<V>(out+i, false), b=ldv<V>(out+xi+1-vl, true), t=ldv<V>(tw.data()+i, false);
+            V er=a.r+b.r, ei=a.i-b.i, dr=a.i+b.i, di=b.r-a.r;
+            V xr=dr*t.r-di*t.i, xi_=dr*t.i+di*t.r;
+            stv(Cmplx<V>(f*(er+xr), fs*(ei+xi_)), out+i, false);
+            stv(Cmplx<V>(f*(er-xr), fs*(xi_-ei)), out+xi+1-vl, true);
+            }
           }
-        }
-      for (; i<=xi; ++i, --xi)
-        {
-        auto a=out[i], b=out[xi];
-        Tfs er=a.r+b.r, ei=a.i-b.i, dr=a.i+b.i, di=b.r-a.r;
-        Tfs xr=dr*tw[i].r-di*tw[i].i, xi_=dr*tw[i].i+di*tw[i].r;
-        out[i] = Tcs(f*(er+xr), fs*(ei+xi_));
-        out[xi] = Tcs(f*(er-xr), fs*(xi_-ei));
-        }
+        for (size_t xi=M-i; (i<hi) && (i<=xi); ++i, --xi)
+          {
+          auto a=out[i], b=out[xi];
+          Tfs er=a.r+b.r, ei=a.i-b.i, dr=a.i+b.i, di=b.r-a.r;
+          Tfs xr=dr*tw[i].r-di*tw[i].i, xi_=dr*tw[i].i+di*tw[i].r;
+          out[i] = Tcs(f*(er+xr), fs*(ei+xi_));
+          out[xi] = Tcs(f*(er-xr), fs*(xi_-ei));
+          }
+        });
       return true;
       }
     /* c2r in numpy layout (N/2+1 complex inputs, of which the imaginary parts
@@ -2069,28 +2082,30 @@ template <typename Tfs> class rfftp_complexify: public rfftpass_impl<rfftp_compl
       Tcs *c = sbuf.data(), *rest = c+M;
       const Tfs s = conj ? Tfs(-1) : Tfs(1);
       c[0] = Tcs(fct*(in[0].r+in[M].r), fct*(in[0].r-in[M].r));
-      size_t i=1, xi=M-1;
-      if constexpr (havesimd)
+      for_pairs(nthreads, [&](size_t i, size_t hi)
         {
-        using V = typename simd_select<Tfs,vl>::type;
-        for (; i+2*vl<=xi+2; i+=vl, xi-=vl)
+        if constexpr (havesimd)
           {
-          auto t1=ldv<V>(in+i, false), t2=ldv<V>(in+xi+1-vl, true), t=ldv<V>(tw.data()+i, false);
-          t1.i*=s; t2.i*=s;
-          V er=t1.r+t2.r, ei=t1.i-t2.i, dr=t1.r-t2.r, di=t1.i+t2.i;
-          V xr=dr*t.r+di*t.i, xi_=di*t.r-dr*t.i;
-          stv(Cmplx<V>(fct*(er-xi_), fct*(ei+xr)), c+i, false);
-          stv(Cmplx<V>(fct*(er+xi_), fct*(xr-ei)), c+xi+1-vl, true);
+          using V = typename simd_select<Tfs,vl>::type;
+          for (size_t xi=M-i; (i+vl<=hi) && (i+2*vl<=xi+2); i+=vl, xi-=vl)
+            {
+            auto t1=ldv<V>(in+i, false), t2=ldv<V>(in+xi+1-vl, true), t=ldv<V>(tw.data()+i, false);
+            t1.i*=s; t2.i*=s;
+            V er=t1.r+t2.r, ei=t1.i-t2.i, dr=t1.r-t2.r, di=t1.i+t2.i;
+            V xr=dr*t.r+di*t.i, xi_=di*t.r-dr*t.i;
+            stv(Cmplx<V>(fct*(er-xi_), fct*(ei+xr)), c+i, false);
+            stv(Cmplx<V>(fct*(er+xi_), fct*(xr-ei)), c+xi+1-vl, true);
+            }
           }
-        }
-      for (; i<=xi; ++i, --xi)
-        {
-        Tfs t1r=in[i].r, t1i=s*in[i].i, t2r=in[xi].r, t2i=-s*in[xi].i;
-        Tfs er=t1r+t2r, ei=t1i+t2i, dr=t1r-t2r, di=t1i-t2i;
-        Tfs xr=dr*tw[i].r+di*tw[i].i, xi_=di*tw[i].r-dr*tw[i].i;  // (t1-t2)*conj(tw)
-        c[i] = Tcs(fct*(er-xi_), fct*(ei+xr));
-        c[xi] = Tcs(fct*(er+xi_), fct*(xr-ei));
-        }
+        for (size_t xi=M-i; (i<hi) && (i<=xi); ++i, --xi)
+          {
+          Tfs t1r=in[i].r, t1i=s*in[i].i, t2r=in[xi].r, t2i=-s*in[xi].i;
+          Tfs er=t1r+t2r, ei=t1i+t2i, dr=t1r-t2r, di=t1i-t2i;
+          Tfs xr=dr*tw[i].r+di*tw[i].i, xi_=di*tw[i].r-dr*tw[i].i;  // (t1-t2)*conj(tw)
+          c[i] = Tcs(fct*(er-xi_), fct*(ei+xr));
+          c[xi] = Tcs(fct*(er+xi_), fct*(xr-ei));
+          }
+        });
       c2c(c, reinterpret_cast<Tcs *>(out), rest, false, nthreads);
       return true;
       }

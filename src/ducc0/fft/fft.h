@@ -218,6 +218,10 @@ template <typename Tfs> class cfftpass
     // true if a single transform of a contiguous line is faster than SIMD
     // over several lines (general_nd then transforms such lines one by one)
     virtual bool rowwise() const { return false; }
+    // true if exec() reads the input and writes the output on all nthreads
+    // threads: callers that pre- or post-process the data then do so on the
+    // same threads (see rfftp_complexify)
+    virtual bool threaded() const { return false; }
     // the plan as text, see describe_tree (for DUCC0_FFT_TRACE)
     virtual string describe() const = 0;
 

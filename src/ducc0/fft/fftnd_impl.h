@@ -1300,6 +1300,7 @@ template<typename Tfs> class cfftp_fourstep: public cfftpass<Tfs>
 
     virtual size_t bufsize() const { return 0; }
     virtual bool needs_copy() const { return true; }
+    virtual bool threaded() const { return true; }
     virtual size_t footprint() const
       { return plan1->footprint() + plan2->footprint() + vplan2->footprint(); }
     virtual string describe() const
