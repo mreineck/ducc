@@ -1,6 +1,8 @@
 0.43.0:
 - general:
-  - switch to C++20 as required minimum C++ standard
+  - significant internal cleanups
+  - code is now gradually shifting towards C++20, but has a compatibility
+    layer which allows compilation by C++17 compilers for the time being.
 
 - fft (contributed by Philipp Arras):
   - (all timings are geometric means relative to 0.42.0 with 1 and 8 threads
