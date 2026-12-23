@@ -6,12 +6,16 @@ project(${SKBUILD_PROJECT_NAME} LANGUAGES CXX)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-if(DEFINED ENV{DUCC0_CPP17})
-    set(CMAKE_CXX_STANDARD 17)
-else()
-    set(CMAKE_CXX_STANDARD 20)
-endif()
-set(CMAKE_CXX_STANDARD 17)   # TEMPORARY
+# The code can be compiled with both C++17 and C++20,
+# but we hardwire C++17 for now to catch incompatibilities as quickly
+# as possible.
+set(CMAKE_CXX_STANDARD 17)
+#if(DEFINED ENV{DUCC0_CPP17})
+#    set(CMAKE_CXX_STANDARD 17)
+#else()
+#    set(CMAKE_CXX_STANDARD 20)
+#endif()
+
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
