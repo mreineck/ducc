@@ -133,6 +133,7 @@ sdist.include = [
     "python/misc_pymod.cc",
     "python/pointingprovider_pymod.cc",
     "python/test/test_fft.py",
+    "python/test/test_fft_accuracy.py",
     "python/test/test_healpix.py",
     "python/test/test_misc.py",
     "python/test/test_pointing.py",

@@ -3,39 +3,65 @@
   - significant internal cleanups
   - code is now gradually shifting towards C++20, but has a compatibility
     layer which allows compilation by C++17 compilers for the time being.
+  - interface change: ducc0.misc.cpu_info() has been replaced by
+    ducc0.misc.psabi_level().
+  - bug fix: when compiled without multithreading support, concurrent calls
+    from several threads could corrupt internal caches (FFT plans,
+    Gauss-Legendre nodes) - see scipy issue 26967.
+  - overhaul of the internal multi-dimensional array classes (mav.h),
+    contributed by Philipp Arras. Not visible from Python; for C++ users:
+    - arrays with run-time and compile-time number of dimensions now share
+      one implementation. This makes mav.h about a third shorter.
+    - interface change: the free function subarray<N>(arr, {...}) has been
+      replaced by the member function arr.sub(...).
+    - mav_apply and mav_apply_reduce share one implementation;
+      flexible_mav_apply accepts any number of arrays.
+    - lower overhead in creating sub-arrays and running mav_apply. Relevant
+      only for small arrays (up to a few hundred elements).
+    - read-only arrays can no longer be converted to writable ones by accident.
 
-- fft (contributed by Philipp Arras):
-  - (all timings are geometric means relative to 0.42.0 with 1 and 8 threads
-    on a Ryzen 7 7840U (Zen 4, AVX-512))
-  - 1-D transforms are considerably faster: c2c 0.51 (single precision) / 0.69
-    (double precision) of the previous time, r2c and c2r 0.58 / 0.70, DCT and
-    DST 0.50 / 0.63; prime lengths up to 8x faster (e.g. N=65537). On a Ryzen 9
-    9900X3D (Zen 5) the gains are similar (c2c 0.44 / 0.63).
-  - The radix passes are generated at compile time from codelets up to
-    radix 13 (complex and real), a single transform uses all SIMD lanes,
-    prime lengths use Rader's algorithm, transforms of scalar data run on
-    split real/imaginary planes, and single real transforms of even length
-    run via the complex transform of half the length.
-  - Multi-dimensional transforms: 2-D 0.63 / 0.86, 3-D 0.65 / 0.87. Lines
-    are gathered and scattered with SIMD loads, contiguous complex lines
-    are transformed in place with the 1-D SIMD plan, lines at critical
-    strides (powers of two) are read in tiles sized after the CPU's
-    caches, and c2c along a strided axis of length >= 4096 uses a
-    four-step algorithm when several threads are available (8 threads:
-    4096^2 to 16384^2 grids 1.1-2.6x faster per strided axis).
-  - The plan cache has a total size budget (256 MB) instead of a per-plan
-    limit; small transforms need fewer heap allocations per call.
-  - New test of the accuracy of every algorithm path against an
-    independent long double reference.
-  - C++ interface: the plan classes (pocketfft_c, pocketfft_r,
-    pocketfft_hartley, pocketfft_fht, pocketfft_fftw) take the number of
-    threads only in their constructor, which chooses the algorithm for it;
-    their exec*() functions no longer have an nthreads argument.
-  - Known slower cases: r2c/c2r of 16384^2 double precision arrays with 8
-    threads (1.4x), c2c along axis 0 of 4096^2 to 10000^2 double precision
-    grids with 8 threads (1.1-1.3x), DST-1 of double precision length
-    10125 (1.6x); on Zen 5 with 12 threads c2c along strided axes of
-    2048^2 to 8192^2 grids (up to 1.8x).
+- fft: major overhaul, contributed by Philipp Arras
+  - Transforms are 1.2 to 3 times as fast as in 0.42.0 on average:
+
+      speedup over 0.42.0         single precision     double precision
+      (geometric means)          1 thread 8 threads   1 thread 8 threads
+      1-D c2c                       2.3      1.9         1.5      1.8
+      1-D r2c, c2r                  2.4      3.1         1.9      2.6
+      1-D DCT, DST                  2.4       -          1.6       -
+      2-D c2c, r2c                  1.8      1.7         1.2      1.3
+      3-D c2c, r2c                  1.6      1.4         1.2      1.3
+
+    (Ryzen 7 7840U with AVX-512, native build, about 5900 FFT cases, 416 for
+    DCT/DST; 1-D with 8 threads: N >= 16384.) 1-D transforms of prime length
+    gain a factor of 2.6 / 1.8 on average, and up to a factor of 21 (N=97).
+  - Compared to FFTW 3.3.11 (FFTW_MEASURE), 2-D and 3-D transforms of at least
+    10^6 elements are now 1.3-1.6 times (single precision) resp. 1.0-1.2 times
+    (double precision) as fast on average, without any planning by the user.
+  - 1-D: SIMD within a single transform, for complex and real data; radix
+    kernels up to 13 generated at compile time; Rader's algorithm for prime
+    factors; real transforms of even length via a complex one of half the
+    length; multi-threaded four-step algorithm for long transforms.
+  - multi-D: SIMD copies to and from the work buffers, memory access adapted to
+    the cache sizes of the CPU, special treatment of strides that are large
+    powers of two, number of threads chosen by a cost model.
+  - About 1100 fewer lines of source code in src/ducc0/fft than before (4200
+    instead of 5300).
+  - Slower than before (3% of the cases): mainly double precision c2c of
+    lengths with a prime factor between 17 and 109 (up to 1.6x) and some
+    batches of contiguous double precision lines (up to 1.4x; unchanged on
+    average).
+  - Interface: In C++, the plan classes (pocketfft_c, pocketfft_r, ...) take
+    the number of threads in their constructor instead of in exec*().
+  - Setting the environment variable DUCC0_FFT_TRACE=1 prints the algorithms
+    chosen for each transform.
+  - Arrays with zero-length axes are now accepted, as long as these axes are
+    not transformed; contributed by Albert M. W. Yau.
+
+- misc:
+  - INTERFACE CHANGE (in experimental code): the new algorithm for
+    mode-coupling matrices introduced in 0.42.0 is now used by
+    ducc0.misc.experimental.coupling_matrix_rect();
+    coupling_matrix_rect_new() has been removed.
 
 0.42.0:
 - general:

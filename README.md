@@ -20,7 +20,7 @@ comprehensive Python interface.
   - `clang++` (verified with clang++ 18.1.3, earlier versions might also work)
   - MSVC (verified with Visual Studio Enterprise 2022, earlier versions might also work)
   - Intel `icpx` (oneAPI compiler series,
-    verified woth icpx 2026.2, earlier versions might also work).
+    verified with icpx 2026.2, earlier versions might also work).
     Note that the older `icpc` compilers are not supported.
 
 ### Sources
@@ -137,13 +137,15 @@ Marco Barbone's [Admiral](https://github.com/DiamonDinoia/admiral) library.
   memory budget of 256 MB per type. The first call with a new length builds
   its plan, which takes at most about 0.1 ms for short lengths and the time
   of one or two transforms for long ones.
-- Compared to FFTW 3.3.11 with FFTW_MEASURE (plan generation not counted;
-  Ryzen 7 7840U with AVX-512, 1 and 8 threads):
-  - 1D transforms of composite lengths are somewhat slower, by up to 2-5x for
-    short lengths (N <= 1024), and take 0.6-1.4x FFTW's time from N = 65536 on.
-    Prime lengths are 2-4x faster.
-  - multi-D transforms in double precision are similarly fast (on average
-    0.8-1.0 of FFTW's time), in single precision faster (0.65-0.8).
+- Average run time relative to FFTW 3.3.11 with FFTW_MEASURE (< 1: ducc is
+  faster; repeated calls, i.e. without FFTW's planning and ducc's first call;
+  Ryzen 7 7840U with AVX-512), in single / double precision:
+  - 1D transforms whose length has only prime factors up to 7, on one thread:
+    1.8 / 2.7 for N <= 64 (mostly call overhead), 1.0 / 1.2 up to N = 1024 and
+    0.8 / 0.95 above; with 8 threads 1.0 / 1.3 from N = 65536 on.
+  - 1D transforms of all other lengths, including primes, on one thread: 0.6 / 0.7.
+  - 2D and 3D transforms of at least 10^4 elements: 0.6 / 0.9 on one thread,
+    0.75 / 0.9 with 8 threads. Smaller ones take 1.4 / 1.9 on one thread.
 
 
 ducc.nufft
