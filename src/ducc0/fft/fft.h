@@ -154,6 +154,16 @@ struct util1d // hack to avoid duplicate symbols
       if ((bestfac=iter23(n, f5, bestfac))==n) break;
     return 2*bestfac;
     }
+  // Returns the smallest even p*required_factor >= n, with p a composite of
+  // 2, 3, 5 (p need not be even if required_factor is).
+  DUCC0_NOINLINE static size_t good_size_real(size_t n,
+    size_t required_factor)
+    {
+    MR_assert(required_factor>=1, "required_factor must not be 0");
+    size_t m = (n+required_factor-1)/required_factor;
+    return ((required_factor&1) ? good_size_real(m) : good_size_real(2*m)/2)
+      * required_factor;
+    }
 #else
   // Returns the smallest composite of 2, 3, 5 which is >= n.
   DUCC0_NOINLINE static size_t good_size_real(size_t n)
@@ -165,17 +175,15 @@ struct util1d // hack to avoid duplicate symbols
       if ((bestfac=iter23(n, f5, bestfac))==n) return n;
     return bestfac;
     }
-#endif
-  // Returns the smallest even p*required_factor >= n, with p a composite of
-  // 2, 3, 5 (p need not be even if required_factor is).
+  // Returns the smallest composite of 2, 3, 5,
+  // for which p*required_factor >= n.
   DUCC0_NOINLINE static size_t good_size_real(size_t n,
     size_t required_factor)
     {
     MR_assert(required_factor>=1, "required_factor must not be 0");
-    size_t m = (n+required_factor-1)/required_factor;
-    return ((required_factor&1) ? good_size_real(m) : good_size_real(2*m)/2)
-      * required_factor;
+    return good_size_real((n+required_factor-1)/required_factor) * required_factor;
     }
+#endif
 
   DUCC0_NOINLINE static vector<size_t> prime_factors(size_t N)
     {
