@@ -171,6 +171,9 @@ if(MSVC)
 endif()
 
 SET (COMP_OPTS ${COMP_OPTS} ${DUCC0_WARN_FLAGS})
+# Use warning flags also for the linking step to catch issues only
+# detected at the LTO stage
+SET (LINK_OPTS ${LINK_OPTS} ${DUCC0_WARN_FLAGS})
 
 if (OPTFLAGS MATCHES "^native")
     SET (COMP_OPTS ${COMP_OPTS} ${DUCC0_ARCH_FLAGS})
