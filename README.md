@@ -20,7 +20,7 @@ comprehensive Python interface.
   - `clang++` (verified with clang++ 18.1.3, earlier versions might also work)
   - MSVC (verified with Visual Studio Enterprise 2022, earlier versions might also work)
   - Intel `icpx` (oneAPI compiler series,
-    verified woth icpx 2026.2, earlier versions might also work).
+    verified with icpx 2026.2, earlier versions might also work).
     Note that the older `icpc` compilers are not supported.
 
 ### Sources
