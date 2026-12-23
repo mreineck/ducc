@@ -36,7 +36,7 @@ find_package(Python 3.8 REQUIRED COMPONENTS Interpreter Development.Module)
 list(APPEND DEFS ${Python_DEFINITIONS})
 
 set(CXX_SOURCES
-    src/ducc0/fft/fft_inst1.cc src/ducc0/fft/fft_inst2.cc
+    src/ducc0/fft/fft_inst1.cc src/ducc0/fft/fft_inst2.cc src/ducc0/fft/fft_inst3.cc
     src/ducc0/nufft/spreadinterp_inst1.cc src/ducc0/nufft/spreadinterp_inst2.cc
     src/ducc0/healpix/healpix_base.cc
     src/ducc0/math/gl_integrator.cc

@@ -722,7 +722,6 @@ template<typename T, typename T0, typename Titer, typename Fgroup>
 void walk_lines(Titer &it, TmpStorage<T,T0> &storage, size_t n_simul, size_t n_bunch,
   Fgroup &&group)
   {
-  constexpr auto vlen = fft1d_max_simdlen<T0>;
   auto lines = [&](auto lvc)
     {
     constexpr size_t lv = decltype(lvc)::value;
@@ -739,6 +738,7 @@ void walk_lines(Titer &it, TmpStorage<T,T0> &storage, size_t n_simul, size_t n_b
       }
     };
 #ifndef DUCC0_NO_SIMD
+  constexpr auto vlen = fft1d_max_simdlen<T0>;
   lines(integral_constant<size_t,vlen>());
   lines(integral_constant<size_t,vlen/2>());
   lines(integral_constant<size_t,vlen/4>());
