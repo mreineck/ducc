@@ -48,19 +48,38 @@ Complex, single contiguous 1-D transforms (plan with vectorize=true):
                            SoA plan at half / quarter width (N%vl != 0)
   34 (2*17) 76 (4*19) 184 (8*23) 1808 (16*113) 2032 (16*127)
                            SoA plan whose inner length M is a Rader/Bluestein prime
-Long 1-D transforms (fftnd_impl.h c2c, Bailey's 2-D route):
-  177147 (3^11), 354294    N>=131072 and N%16 != 0, one thread
-  131072, 10^6             with several threads
+  144 2592 (2^5*3^4)       SoA plan with radix-9 passes next to power-of-two
+                           ones (factorize takes 9 also for even lengths)
+  2304 6912 (2^8*3^3)      SoA plan in L2 that moves a radix 8 or 4 behind the 9
+                           to fuse it with the final step
+Four-step plan cfftp_fourstep (make_pass, vectorize, split N=n1*n2 with
+16<=n1<=n2; steps via general_axis): on one thread for N>=131072 with
+N%16 != 0; on 2 threads for data of more than 2*L2, on 3 and more once the
+cost model says so (about 600 KB on 3, 300-400 KB on 4-8 threads; with the
+pool's parallel_region_cost_ns()):
+  177147 (3^11), 354294    N%16 != 0, one thread (contiguous and strided)
+  2^17, 75000              with 4 threads (75000 = 8*3*5^5: below 131072)
+  10^6                     with 2 threads
+  131221, 65539 (primes)   as the sub-plan of Rader (131220 = 4*3^8*5, N%16 != 0)
+                           resp., with threads, of Bluestein (length 131712)
 N-D (general_nd):
   (1, 531441) f64, (1, 1594323) f32
                            cfft_multipass split into two nested passes (>8 MB)
   (4096, 256)[:, :32] f64, (4096, 512)[:, :64] f32, nthreads 4
                            four-step along an axis at a critical stride
+                           (general_nd, c2c_fourstep)
   (6, 1024) axis 1         contiguous lines on the row-wise SoA path
   (16, 60), (33, 17), (5, 7, 9)
                            SIMD over lines, strided and contiguous axes
   (15, 15) axes (0, 1)     lines left over after the full-width groups at half
                            and quarter width (15 = 8+4+2+1), both kinds of axes
+  (8, 72) axes (0, 1)      lines of an even length with a radix-9 pass (72: 8 9)
+  Bunches of 16-64 lines (lines_per_bunch) at a critical stride: multiples
+  of 4 KB (the four-step cases above, (20, 256) below), multiples of 1 KB only
+  in arrays of several MB; on one thread also strides of 4 KB and more in
+  arrays larger than the last-level cache. All take the same walk.
+  (32, 32, 32), nthreads 2 lines spread over several threads (thread_count's
+                           cost model: from about 180 KB on 2 threads)
 Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   1..13, 6, 10, 12         rfftpR codelets 2,3,4,5,7,9,11,13 and multipass
   32 64 100 128 1024 4096 12288 4374 65536 100000 2^20
@@ -69,20 +88,26 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   137 139 411 1009         rfftpblue (prime factor >= 135)
   323 19043 (137*139)      generic radix / rfftpblue with ido > 1
   15 105 3125 15015        real multipass
-  2^20, nthreads 4         1-D r2c/c2r with threads: its complex FFT of length
-                           2^19 is a cfft_multipass split into two nested
-                           passes (> 8 MB) for long double, whose groups of
-                           transforms run on several threads (f64/f32 reach
-                           this only for N > vl*2^20 / vl*2^21: too large here)
+  2^20 78732 118098, nthreads 4
+                           1-D r2c/c2r with threads: its complex FFT of length
+                           N/2 (2^19, 2*3^9, 3^10) is a four-step plan (78732
+                           f32: not), and the pair loops (for_pairs) run on
+                           its threads, too
   N-D lines of 14 1000 1022 1024 2048 20000
                            real passes (1000, 1024, 2048, 14), complexify
                            without SIMD (1022 has factor 73, 20000 > 10000)
-  (2, 20000) axis 1        r2c/c2r: contiguous lines one at a time on the
-                           vectorize=true plan if a SIMD group of them exceeds
-                           L2 (e.g. 1 MB with AVX2/AVX-512)
+  (2, 20000), (2, 300000) axis 1
+                           r2c/c2r, contiguous lines (line_groups, as in
+                           general_axis): one at a time on the vectorize=true
+                           plan, which is rowwise (rfftp_complexify of a SoA
+                           plan); lines whose plan is not rowwise: SIMD over
+                           fewer lines if a full group exceeds L2, one at a
+                           time if even two do
   (20, 256) axis 0, complex side contiguous along the axis
                            long double (vl=1): bunches of single lines at a
                            critical stride, never repacked in the array
+  (512, 128) axis 0, nthreads 2
+                           r2c lines spread over several threads (f32: 256 KB)
 DCT/DST/Hartley (fft.h; lengths len_r2r, odd and even, with primes 17, 127, 137):
   DCT-1 / DST-1 via a real FFT of length 2(N-1) / 2(N+1), types 2 and 3 via one
   of length N, type 4 via a complex FFT of length N/2 (N even) or a real FFT of
@@ -189,7 +214,8 @@ len_c1d = ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
            + [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 2**17]
            + [48, 96, 768, 6144, 3*2**15, 100, 1000, 10**4, 10**5, 30030]
            + [18, 20, 30, 36, 50, 72, 500, 4374, 6250]
-           + [34, 76, 184, 1808, 2032])
+           + [34, 76, 184, 1808, 2032]
+           + [144, 2592, 2304, 6912])
 
 
 @pmp("n", len_c1d)
@@ -210,13 +236,19 @@ def test_c2c_1d(n, dtype):
     check(out, refb, dtype, n, f"c2c strided {n}")
 
 
-@pmp("n, nthreads", [(177147, 1), (354294, 1), (2**17, 2), (10**6, 4)])
+@pmp("n, nthreads", [(177147, 1), (354294, 1), (2**17, 4), (75000, 4), (10**6, 2),
+                     (131221, 1), (131221, 4), (65539, 4)])
 @pmp("dtype", [np.float32, np.float64])
-def test_c2c_1d_bailey(n, nthreads, dtype):
+def test_c2c_1d_fourstep(n, nthreads, dtype):
     x = crand(n, dtype, n)
-    check(fft.c2c(x, forward=True, nthreads=nthreads), ref_dft(x, True), dtype, n, f"Bailey fwd {n}")
+    reff = ref_dft(x, True)
+    check(fft.c2c(x, forward=True, nthreads=nthreads), reff, dtype, n, f"four-step fwd {n}")
     check(fft.c2c(x, forward=False, inorm=2, nthreads=nthreads), ref_dft(x, False)/n,
-          dtype, n, f"Bailey bwd {n}")
+          dtype, n, f"four-step bwd {n}")
+    big = np.zeros(2*n, dtype=x.dtype)
+    big[::2] = x
+    fft.c2c(big[::2], forward=True, out=big[::2], nthreads=nthreads)
+    check(big[::2], reff, dtype, n, f"four-step strided {n}")
 
 
 @pmp("dtype", [np.float32, np.float64])
@@ -241,7 +273,9 @@ def test_c2c_fourstep(dtype, axes):
 
 @pmp("shape, axes", [((6, 1024), (1,)), ((6, 1024), (0, 1)), ((16, 60), (0,)),
                      ((16, 60), (1, 0)), ((33, 17), (0, 1)), ((5, 7, 9), (0, 2)),
-                     ((5, 7, 9), (2, 1, 0)), ((15, 15), (0, 1))])
+                     ((5, 7, 9), (2, 1, 0)), ((15, 15), (0, 1)),
+                     ((8, 72), (0, 1)),
+                     ((32, 32, 32), (0, 1, 2))])
 @pmp("dtype", dtypes)
 def test_c2c_nd(shape, axes, dtype):
     x = crand(shape, dtype, 11)
@@ -299,8 +333,8 @@ def test_r2c_c2r_1d(n, dtype):
 
 
 @pmp("dtype", dtypes)
-def test_r2c_c2r_1d_threads(dtype):
-    n = 2**20
+@pmp("n", [2**20, 78732, 118098])
+def test_r2c_c2r_1d_threads(dtype, n):
     rng = np.random.default_rng(n)
     x = (rng.random(n)-0.5).astype(dtype)
     check(fft.r2c(x, forward=True, nthreads=4), ref_r2c(x), dtype, n, f"r2c threads {n}")
@@ -310,8 +344,8 @@ def test_r2c_c2r_1d_threads(dtype):
 
 
 @pmp("shape, axis", [((3, 14), 1), ((3, 1000), 1), ((3, 1022), 1), ((3, 1024), 1),
-                     ((3, 2048), 1), ((2, 20000), 1), ((1000, 3), 0), ((17, 5), 0),
-                     ((20, 256), 0)])
+                     ((3, 2048), 1), ((2, 20000), 1), ((2, 300000), 1), ((1000, 3), 0), ((17, 5), 0),
+                     ((20, 256), 0), ((512, 128), 0)])
 @pmp("dtype", dtypes)
 def test_r2c_c2r_nd(shape, axis, dtype):
     rng = np.random.default_rng(5)
