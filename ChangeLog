@@ -3,6 +3,22 @@
   - significant internal cleanups
   - code is now gradually shifting towards C++20, but has a compatibility
     layer which allows compilation by C++17 compilers for the time being.
+  - interface change: ducc0.misc.cpu_info() has been replaced by
+    ducc0.misc.psabi_level().
+  - bug fix: when compiled without multithreading support, concurrent calls
+    from several threads could corrupt internal caches (FFT plans,
+    Gauss-Legendre nodes) - see scipy issue 26967.
+  - overhaul of the internal multi-dimensional array classes (mav.h),
+    contributed by Philipp Arras. Not visible from Python; for C++ users:
+    - arrays with run-time and compile-time number of dimensions now share
+      one implementation. This makes mav.h about a third shorter.
+    - interface change: the free function subarray<N>(arr, {...}) has been
+      replaced by the member function arr.sub(...).
+    - mav_apply and mav_apply_reduce share one implementation;
+      flexible_mav_apply accepts any number of arrays.
+    - lower overhead in creating sub-arrays and running mav_apply. Relevant
+      only for small arrays (up to a few hundred elements).
+    - read-only arrays can no longer be converted to writable ones by accident.
 
 - fft: major overhaul, contributed by Philipp Arras
   - Transforms are 1.2 to 3 times as fast as in 0.42.0 on average:
@@ -28,8 +44,8 @@
   - multi-D: SIMD copies to and from the work buffers, memory access adapted to
     the cache sizes of the CPU, special treatment of strides that are large
     powers of two, number of threads chosen by a cost model.
-  - 1116 fewer lines of source code in src/ducc0/fft than before (4180
-    instead of 5296).
+  - About 1100 fewer lines of source code in src/ducc0/fft than before (4200
+    instead of 5300).
   - Slower than before (3% of the cases): mainly double precision c2c of
     lengths with a prime factor between 17 and 109 (up to 1.6x) and some
     batches of contiguous double precision lines (up to 1.4x; unchanged on
@@ -38,6 +54,14 @@
     the number of threads in their constructor instead of in exec*().
   - Setting the environment variable DUCC0_FFT_TRACE=1 prints the algorithms
     chosen for each transform.
+  - Arrays with zero-length axes are now accepted, as long as these axes are
+    not transformed; contributed by Albert M. W. Yau.
+
+- misc:
+  - INTERFACE CHANGE (in experimental code): the new algorithm for
+    mode-coupling matrices introduced in 0.42.0 is now used by
+    ducc0.misc.experimental.coupling_matrix_rect();
+    coupling_matrix_rect_new() has been removed.
 
 0.42.0:
 - general:
