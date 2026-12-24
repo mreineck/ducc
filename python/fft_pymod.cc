@@ -931,8 +931,8 @@ real : bool, optional
 Returns
 -------
 out : int
-    The smallest fast size >= n: a composite of 2, 3, 5, 7, 11,
-    or, if `real` is True, an even composite of 2, 3, 5.
+    A smooth number >= n and < 2*n. Exact values are subject to change,
+    because they depend on the relative efficiency of FFT codelets.
 
 )""";
 

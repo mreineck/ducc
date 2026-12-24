@@ -16,10 +16,10 @@ Miscellaneous notes on implementation details
 
      good_size picks from a subset of these: for complex transforms,
      composites of 2, 3, 5, 7, 11 (13-smooth lengths were mostly slower than
-     the next 11-smooth one); for real transforms, even composites of 2, 3,
-     5 only (single transforms of odd length were up to 1.7x slower). For
-     real transforms the search below is therefore done for the half length
-     ceil(n/2), and the result is doubled.
+     the next 11-smooth one); for real transforms, composites of 2, 3,
+     5 are chosen, and beyond a certain length these composites are
+     also required to be even, because this allows efficient computation
+     via complex FFTs internallyo.
 
      First, we need an upper limit for the desired number; we can
      use 2*n here, since between n and 2*n there will always be a power of
