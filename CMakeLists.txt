@@ -59,6 +59,9 @@ set(PYMOD_SOURCES
 if (MULTIARCH)
     # If IPO is on, we risk leaking unknown instruction into lower ABI levels
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION FALSE)
+    # Without IPO, the linker needs one section per function to drop unused code
+    set (COMP_OPTS ${COMP_OPTS} -ffunction-sections -fdata-sections)
+    set (LINK_OPTS ${LINK_OPTS} -Wl,--gc-sections)
     set (DEFS ${DEFS} DUCC0_MULTIARCH)
     # We only build libraries for PSABI levels 1, 3, and 4.
     # Level 2 will most likely not be much faster than level 1,
