@@ -1425,9 +1425,11 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
     case  5: return make_shared<cfftpR< 5,Tfs>>(l1, ido, roots);
     case  7: return make_shared<cfftpR< 7,Tfs>>(l1, ido, roots);
     case  8: return make_shared<cfftpR< 8,Tfs>>(l1, ido, roots);
+#ifndef DUCC0_COMPACT_FFT
     case  9: return make_shared<cfftpR< 9,Tfs>>(l1, ido, roots);
     case 11: return make_shared<cfftpR<11,Tfs>>(l1, ido, roots);
     case 13: return make_shared<cfftpR<13,Tfs>>(l1, ido, roots);
+#endif
     }
   /* Primes up to about 100 inside a composite length: the generic O(ip^2)
      pass is fastest (it vectorizes along ido). A prime as the whole
@@ -1438,8 +1440,10 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
      is faster. */
   if ((ip<110) && (l1*ido>1))
     return make_shared<cfftpR<0,Tfs>>(l1, ido, roots, ip);
+#ifndef DUCC0_COMPACT_FFT
   if (((ip-1)%4==0) && (util1d::prime_factors(ip-1).back()<=13))
     return make_shared<cfftprader<Tfs>>(l1, ido, ip, roots, vectorize, nthreads);
+#endif
   return make_shared<cfftpblue<Tfs>>(l1, ido, ip, roots, vectorize, nthreads);
   }
 
@@ -2174,10 +2178,12 @@ template<typename Tfs> Trpass<Tfs> rfftpass<Tfs>::make_pass(size_t l1,
     case  3: return make_shared<rfftpR< 3,Tfs>>(l1, ido, roots);
     case  4: return make_shared<rfftpR< 4,Tfs>>(l1, ido, roots);
     case  5: return make_shared<rfftpR< 5,Tfs>>(l1, ido, roots);
+#ifndef DUCC0_COMPACT_FFT
     case  7: return make_shared<rfftpR< 7,Tfs>>(l1, ido, roots);
     case  9: return make_shared<rfftpR< 9,Tfs>>(l1, ido, roots);
     case 11: return make_shared<rfftpR<11,Tfs>>(l1, ido, roots);
     case 13: return make_shared<rfftpR<13,Tfs>>(l1, ido, roots);
+#endif
     }
   // other primes: the generic pass, from 135 on Bluestein (via a complex plan)
   if (ip<135)
