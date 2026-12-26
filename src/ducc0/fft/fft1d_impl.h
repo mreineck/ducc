@@ -172,7 +172,11 @@ template <typename Tfs> class cfftp1: public cfftpass<Tfs>
 template<typename Tfs, size_t tail, typename F> DUCC0_ALWAYS_INLINE size_t with_simd_upto(size_t n, F &&f)
   {
   size_t m=0;
+#ifdef DUCC0_COMPACT_FFT
+  static_for<1>([&](auto s) DUCC0_LAMBDA_INLINE
+#else
   static_for<4>([&](auto s) DUCC0_LAMBDA_INLINE
+#endif
     {
     constexpr size_t v = fft1d_max_simdlen<Tfs> >> decltype(s)::value;
     if constexpr ((v>=2) && simd_exists<Tfs,v>)
@@ -231,7 +235,11 @@ template<typename D, typename Tfs, typename Base, template<typename> class W> cl
       return exec_simd<0>(ti, in, copy, buf, fwd, nthreads);
 #else
       void *res = nullptr;
+#ifdef DUCC0_COMPACT_FFT
+      static_for<1>([&](auto s) DUCC0_LAMBDA_INLINE
+#else
       static_for<4>([&](auto s) DUCC0_LAMBDA_INLINE
+#endif
         {
         constexpr size_t v = fft1d_max_simdlen<Tfs> >> decltype(s)::value;
         if constexpr ((v>1) && simd_exists<Tfs,v>)
@@ -1385,11 +1393,17 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
 #if DUCC0_GCC142_ICE  // the lambda below crashes GCC 14.2
     constexpr size_t vl = fft1d_max_simdlen<Tfs>;  // try the full SIMD width first
     if (auto res = make_soa<vl,Tfs>(ip, roots)) return res;
+#ifndef DUCC0_COMPACT_FFT
     if (auto res = make_soa<vl/2,Tfs>(ip, roots)) return res;
     if (auto res = make_soa<vl/4,Tfs>(ip, roots)) return res;
+#endif
 #else
     Tcpass<Tfs> res;
+#ifdef DUCC0_COMPACT_FFT
+    static_for<1>([&](auto s) DUCC0_LAMBDA_INLINE  // try the full SIMD width first
+#else
     static_for<3>([&](auto s) DUCC0_LAMBDA_INLINE  // try the full SIMD width first
+#endif
       {
       constexpr size_t vl = fft1d_max_simdlen<Tfs> >> decltype(s)::value;
       if constexpr ((vl>=2) && simd_exists<Tfs,vl>)
