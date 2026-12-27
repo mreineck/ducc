@@ -1461,12 +1461,14 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
     }
   /* Primes up to about 50 inside a composite length: the generic O(ip^2)
      pass is fastest; up to about 90 for scalar data with many butterflies,
-     over which it can vectorize. A prime as the whole transform, or a larger
+     over which it can vectorize. 11 and 13 as the whole transform only get
+     here if they have no codelet above; Bluestein would be slower, with twice
+     the rounding error. Any other prime as the whole transform, or a larger
      prime factor: convolution algorithms, which plan their sub-transforms
      with make_pass. Rader needs FFTs of length ip-1; it wins when these need
      only codelet passes and can use SIMD lanes (ip-1 divisible by 4),
      otherwise Bluestein's padded power-of-two-like length is faster. */
-  if ((l1*ido>1) && (ip<((vectorize && (l1*ido>10)) ? 90 : 50)))
+  if ((ip<=13) || ((l1*ido>1) && (ip<((vectorize && (l1*ido>10)) ? 90 : 50))))
     return make_shared<cfftpR<0,Tfs>>(l1, ido, roots, ip);
 #ifndef DUCC0_COMPACT_FFT
   if (((ip-1)%4==0) && (util1d::prime_factors(ip-1).back()<=13))
