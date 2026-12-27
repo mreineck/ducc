@@ -210,7 +210,11 @@ template<typename D, typename Tfs, typename Base, template<typename> class W> cl
     template<size_t s> void *exec_simd(const type_index &ti, void *in, void *copy, void *buf,
       bool fwd, size_t nthreads) const
       {
+#ifdef DUCC0_COMPACT_FFT
+      constexpr size_t v = (s==0) ? fft1d_max_simdlen<Tfs> : 1;  // only the full SIMD width
+#else
       constexpr size_t v = fft1d_max_simdlen<Tfs> >> s;
+#endif
       if constexpr (v>1)
         {
         if constexpr (simd_exists<Tfs,v>)
