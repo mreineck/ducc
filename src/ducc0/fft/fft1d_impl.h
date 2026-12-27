@@ -105,6 +105,13 @@ template<typename T> constexpr inline size_t fft1d_max_simdlen
   = native_simd<T>::size();
 #endif
 
+/* whether SIMD types with v lanes are used for whole transforms (several in
+   the lanes, or one in cfftp_soa): 2 lanes only if there is no wider SIMD
+   type, since scalar data are faster otherwise, as the passes vectorize them
+   with the full width (up to 2.5x for float) */
+template<size_t v, typename T> constexpr inline bool use_simdlen
+  = (v>=2) && ((v>=4) || (v==fft1d_max_simdlen<T>)) && simd_exists<T,v>;
+
 // s with prefix in front of each of its lines
 inline string prefix_lines(const string &s, const string &prefix)
   {
@@ -217,7 +224,7 @@ template<typename D, typename Tfs, typename Base, template<typename> class W> cl
 #endif
       if constexpr (v>1)
         {
-        if constexpr (simd_exists<Tfs,v>)
+        if constexpr (use_simdlen<v,Tfs>)
           {
           using T = W<typename simd_select<Tfs,v>::type>;
           static const auto tiv = tidx<T *>();
@@ -246,7 +253,7 @@ template<typename D, typename Tfs, typename Base, template<typename> class W> cl
 #endif
         {
         constexpr size_t v = fft1d_max_simdlen<Tfs> >> decltype(s)::value;
-        if constexpr ((v>1) && simd_exists<Tfs,v>)
+        if constexpr (use_simdlen<v,Tfs>)
           {
           using T = W<typename simd_select<Tfs,v>::type>;
           static const auto tiv = tidx<T *>();
@@ -1366,18 +1373,13 @@ size_t fourstep_split(size_t n)
   return 0;
   }
 
-/* 2 lanes only if there is no wider SIMD type, since otherwise the ordinary
-   passes, which use the full width, are faster (up to 2.5x for float) */
-template<size_t vl, typename Tfs> constexpr inline bool use_soa
-  = (vl>=2) && ((vl>=4) || (vl==fft1d_max_simdlen<Tfs>)) && simd_exists<Tfs,vl>;
-
 } // unnamed namespace
 
 #if DUCC0_GCC142_ICE
 // SIMD single-transform plan with vl lanes, if it exists and pays for length ip
 template<size_t vl, typename Tfs> Tcpass<Tfs> make_soa(size_t ip, const Troots<Tfs> &roots)
   {
-  if constexpr (use_soa<vl,Tfs>)
+  if constexpr (use_simdlen<vl,Tfs>)
     if ((ip%vl==0) && (ip>=max<size_t>(vl*vl,16)))  // below 16 the plain codelet is faster
       return make_shared<cfftp_soa<vl,Tfs>>(ip, roots);
   return {};
@@ -1417,7 +1419,7 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
 #endif
       {
       constexpr size_t vl = fft1d_max_simdlen<Tfs> >> decltype(s)::value;
-      if constexpr (use_soa<vl,Tfs>)
+      if constexpr (use_simdlen<vl,Tfs>)
         if ((!res) && (ip%vl==0) && (ip>=max<size_t>(vl*vl,16)))  // below 16 the plain codelet is faster
           res = make_shared<cfftp_soa<vl,Tfs>>(ip, roots);
       });
