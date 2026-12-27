@@ -706,11 +706,15 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
       }
 
   private:
+    // whether exec_ct_ may exist for length m: for m>=4*vlen, make_pass prefers
+    // a plan with 2*vlen lanes, if there are such SIMD types
+    static constexpr bool ct_M_ok(size_t m)
+      { return (m>=vlen) && ((m<4*vlen) || (vlen==fft1d_max_simdlen<Tfs>)); }
     // f(integral_constant M) if exec_ct_ exists for M (32 spills, but is still faster); else false
     template<typename F> DUCC0_ALWAYS_INLINE bool with_ct_M(F &&f) const
       {
-      return (M>=vlen) && with_value<4,8,12,16,24,32>(M, [&](auto m) DUCC0_LAMBDA_INLINE
-        { if constexpr (m>=vlen) f(m); });
+      return ct_M_ok(M) && with_value<4,8,12,16,24,32>(M, [&](auto m) DUCC0_LAMBDA_INLINE
+        { if constexpr (ct_M_ok(m)) f(m); });
       }
     /* M==Mc known at compile time: everything in registers, no inner plan
        (not inlined: inlined into exec_, it made the other lengths slower) */
