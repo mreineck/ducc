@@ -269,10 +269,15 @@ template<typename D, typename Tfs> using cfftpass_impl = pass_impl<D, Tfs, cfftp
 template<typename D, typename Tfs> using rfftpass_impl = pass_impl<D, Tfs, rfftpass<Tfs>, type_identity_t>;
 
 struct ct_cs { long double c, s; };
-/* cos and sin of 2*pi*num/den, evaluated at compile time. long double may be
-   just double (e.g. on arm64 macOS), so the angle is reduced exactly, in
-   integers, to the nearest quarter turn q, and the Taylor series of the rest
-   (|x|<=pi/4) is summed from the smallest term: at most 1.6 ulp in double. */
+/* cos and sin of 2*pi*num/den, evaluated at compile time: tables for the odd
+   radices, Taylor series for the twiddles inside the codelets of composite
+   length (den = 6, 12, 16, 24, 32). long double may be just double (e.g. on
+   arm64 macOS), so the angle is reduced exactly, in integers, to the nearest
+   quarter turn q. The series of the rest (|x|<=pi/4) are evaluated by Horner's
+   scheme, starting at the highest power. There is no cancellation: c and s lie
+   in (-0.31,0], and each step multiplies the rounding error of 1+c or 1+s by
+   less than 0.31. In double, the result is at most 0.72 ulp off for these den
+   (but up to 2.6 ulp for other den<=200). */
 DUCC0_CONSTEVAL ct_cs ct_sincos(size_t num, size_t den)
   {
   num %= den;
@@ -299,6 +304,12 @@ DUCC0_CONSTEVAL ct_cs ct_sincos(size_t num, size_t den)
   if (11*xnum==3*den) return {-0.1423148382732851404437926686163697L, 0.9898214418809327323760920377767188L*sfct};
   if (11*xnum==4*den) return {-0.6548607339452850640569250724662936L, 0.7557495743542582837740358439723444L*sfct};
   if (11*xnum==5*den) return {-0.9594929736144973898903680570663277L, 0.2817325568414296977114179153466169L*sfct};
+  if (13*xnum==  den) return { 0.8854560256532098959003755220150989L, 0.4647231720437685456560153351331048L*sfct};
+  if (13*xnum==2*den) return { 0.5680647467311558025118075591275166L, 0.8229838658936563945796174234393820L*sfct};
+  if (13*xnum==3*den) return { 0.1205366802553230533490676874525436L, 0.9927088740980539928007516494925202L*sfct};
+  if (13*xnum==4*den) return {-0.3546048870425356259696378926000185L, 0.9350162426854148234397845998378307L*sfct};
+  if (13*xnum==5*den) return {-0.7485107481711010986346305997013514L, 0.6631226582407952023767854926667663L*sfct};
+  if (13*xnum==6*den) return {-0.9709418174260520271569822762937892L, 0.2393156642875577671487537262602119L*sfct};
   // nothing found in the tables, use compile-time algorithm
   size_t q = (8*num+den)/(2*den);
   constexpr long double pi = 3.141592653589793238462643383279502884197L; //std::numbers::pi_v<long double>
