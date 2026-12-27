@@ -461,7 +461,7 @@ template<size_t vlen, typename Tfv> DUCC0_ALWAYS_INLINE void transpose(array<Cmp
   }
 
 /* Radix-R pass, with the DFT of length R generated at compile time, or, for
-   R0==0, of an odd length R known at run time (primes 17..109 inside
+   R0==0, of an odd length R known at run time (primes 17..89 inside
    composite lengths: the O(R^2) dft_rt). Indexing as in FFTPACK: input
    cc[i+ido*(j+R*k)], output ch[i+ido*(k+l1*j)], where output j>0 is
    multiplied by the twiddle w^(l1*i*j). exec works on interleaved complex
@@ -472,7 +472,7 @@ template <size_t R0, typename Tfs> class cfftpR: public cfftpass_impl<cfftpR<R0,
   {
   private:
     using typename cfftpass<Tfs>::Tcs;
-    static constexpr size_t vl = fft1d_max_simdlen<Tfs>, L = R0 ? R0 : 109;  // L: capacity of the butterfly
+    static constexpr size_t vl = fft1d_max_simdlen<Tfs>, L = R0 ? R0 : 89;  // L: capacity of the butterfly
     // compile-time loop count n, or 0 (a runtime loop) if the radix is not known at compile time
     static constexpr size_t ct(size_t n) { return R0 ? n : 0; }
     size_t l1, ido, ip;  // ip: the runtime radix (R0==0)
@@ -1274,7 +1274,7 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
 
   public:
     cfft_multipass(size_t l1_, size_t ido_, size_t ip_,
-      const Troots<Tfs> &roots, bool /*vectorize*/=false)
+      const Troots<Tfs> &roots, bool vectorize=false)
       : l1(l1_), ido(ido_), ip(ip_), ist((ido==1) ? ip : 1), ism((ido==1) ? 1 : ido),
         bufsz(0), need_cpy(false), myroots(roots)
       {
@@ -1301,7 +1301,9 @@ template <typename Tfs> class cfft_multipass: public cfftpass_impl<cfft_multipas
       size_t l1l=1;
       for (auto fct: factors)
         {
-        passes.push_back(cfftpass<Tfs>::make_pass(l1l, ip/(fct*l1l), fct, roots, false));
+        // (several transforms are put into SIMD lanes: no longer scalar data)
+        passes.push_back(cfftpass<Tfs>::make_pass(l1l, ip/(fct*l1l), fct, roots,
+          vectorize && (l1==1) && (ido==1)));
         l1l*=fct;
         }
       planar = true;
@@ -1364,13 +1366,18 @@ size_t fourstep_split(size_t n)
   return 0;
   }
 
+/* 2 lanes only if there is no wider SIMD type, since otherwise the ordinary
+   passes, which use the full width, are faster (up to 2.5x for float) */
+template<size_t vl, typename Tfs> constexpr inline bool use_soa
+  = (vl>=2) && ((vl>=4) || (vl==fft1d_max_simdlen<Tfs>)) && simd_exists<Tfs,vl>;
+
 } // unnamed namespace
 
 #if DUCC0_GCC142_ICE
 // SIMD single-transform plan with vl lanes, if it exists and pays for length ip
 template<size_t vl, typename Tfs> Tcpass<Tfs> make_soa(size_t ip, const Troots<Tfs> &roots)
   {
-  if constexpr ((vl>=2) && simd_exists<Tfs,vl>)
+  if constexpr (use_soa<vl,Tfs>)
     if ((ip%vl==0) && (ip>=max<size_t>(vl*vl,16)))  // below 16 the plain codelet is faster
       return make_shared<cfftp_soa<vl,Tfs>>(ip, roots);
   return {};
@@ -1410,7 +1417,7 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
 #endif
       {
       constexpr size_t vl = fft1d_max_simdlen<Tfs> >> decltype(s)::value;
-      if constexpr ((vl>=2) && simd_exists<Tfs,vl>)
+      if constexpr (use_soa<vl,Tfs>)
         if ((!res) && (ip%vl==0) && (ip>=max<size_t>(vl*vl,16)))  // below 16 the plain codelet is faster
           res = make_shared<cfftp_soa<vl,Tfs>>(ip, roots);
       });
@@ -1435,14 +1442,14 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
     case 13: return make_shared<cfftpR<13,Tfs>>(l1, ido, roots);
 #endif
     }
-  /* Primes up to about 100 inside a composite length: the generic O(ip^2)
-     pass is fastest (it vectorizes along ido). A prime as the whole
-     transform, or a larger prime factor: convolution algorithms, which plan
-     their sub-transforms with make_pass. Rader needs FFTs of length ip-1; it
-     wins when these need only codelet passes and can use SIMD lanes (ip-1
-     divisible by 4), otherwise Bluestein's padded power-of-two-like length
-     is faster. */
-  if ((ip<110) && (l1*ido>1))
+  /* Primes up to about 50 inside a composite length: the generic O(ip^2)
+     pass is fastest; up to about 90 for scalar data with many butterflies,
+     over which it can vectorize. A prime as the whole transform, or a larger
+     prime factor: convolution algorithms, which plan their sub-transforms
+     with make_pass. Rader needs FFTs of length ip-1; it wins when these need
+     only codelet passes and can use SIMD lanes (ip-1 divisible by 4),
+     otherwise Bluestein's padded power-of-two-like length is faster. */
+  if ((l1*ido>1) && (ip<((vectorize && (l1*ido>10)) ? 90 : 50)))
     return make_shared<cfftpR<0,Tfs>>(l1, ido, roots, ip);
 #ifndef DUCC0_COMPACT_FFT
   if (((ip-1)%4==0) && (util1d::prime_factors(ip-1).back()<=13))
