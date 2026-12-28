@@ -1800,18 +1800,34 @@ template <typename Tfs> class rfftpblue: public rfftpass_impl<rfftpblue<Tfs>,Tfs
         auto CH = [ch,this](size_t a, size_t b, size_t c) -> Tfd&
           { return ch[a+ido*(b+ip*c)]; };
 
-        for (size_t k=0; k<l1; ++k)
+        // i=0, real input: two transforms x, y at once as x+iy
+        size_t k0=0;
+        for (; k0+1<l1; k0+=2)
           {
-          // copy in
           for (size_t m=0; m<ip; ++m)
-            cc2[m] = {CC(0,k,m),Tfd(0)};
+            cc2[m] = {CC(0,k0,m),CC(0,k0+1,m)};
           auto res = cplan->exec(cc2, ch2, subbuf, fwd, nthreads);
-          // copy out
-          CH(0,0,k) = res[0].r;
+          CH(0,0,k0) = res[0].r;
+          CH(0,0,k0+1) = res[0].i;
           for (size_t m=1; m<=ip/2; ++m)
             {
-            CH(ido-1,2*m-1,k)=res[m].r;
-            CH(0,2*m,k)=res[m].i;
+            auto a=res[m], b=res[ip-m];
+            CH(ido-1,2*m-1,k0) = Tfs(0.5)*(a.r+b.r);
+            CH(0,2*m,k0) = Tfs(0.5)*(a.i-b.i);
+            CH(ido-1,2*m-1,k0+1) = Tfs(0.5)*(a.i+b.i);
+            CH(0,2*m,k0+1) = Tfs(0.5)*(b.r-a.r);
+            }
+          }
+        if (k0<l1)  // a single one is left
+          {
+          for (size_t m=0; m<ip; ++m)
+            cc2[m] = {CC(0,k0,m),Tfd(0)};
+          auto res = cplan->exec(cc2, ch2, subbuf, fwd, nthreads);
+          CH(0,0,k0) = res[0].r;
+          for (size_t m=1; m<=ip/2; ++m)
+            {
+            CH(ido-1,2*m-1,k0)=res[m].r;
+            CH(0,2*m,k0)=res[m].i;
             }
           }
         if (ido==1) return ch;
@@ -1845,17 +1861,32 @@ template <typename Tfs> class rfftpblue: public rfftpass_impl<rfftpblue<Tfs>,Tfs
         auto CH = [ch,this](size_t a, size_t b, size_t c) -> Tfd&
           { return ch[a+ido*(b+l1*c)]; };
 
-        for (size_t k=0; k<l1; k++)
+        size_t k0=0;
+        for (; k0+1<l1; k0+=2)
           {
-          cc2[0] = {CC(0,0,k), Tfd(0)};
+          cc2[0] = {CC(0,0,k0), CC(0,0,k0+1)};
           for (size_t m=1; m<=ip/2; ++m)
             {
-            cc2[m] = {CC(ido-1,2*m-1,k),CC(0,2*m,k)};
-            cc2[ip-m] = {CC(ido-1,2*m-1,k),-CC(0,2*m,k)};
+            Tfd xr=CC(ido-1,2*m-1,k0), xi=CC(0,2*m,k0),
+                yr=CC(ido-1,2*m-1,k0+1), yi=CC(0,2*m,k0+1);
+            cc2[m] = {xr-yi, xi+yr};
+            cc2[ip-m] = {xr+yi, yr-xi};
             }
           auto res = cplan->exec(cc2, ch2, subbuf, fwd, nthreads);
           for (size_t m=0; m<ip; ++m)
-            CH(0,k,m) = res[m].r;
+            { CH(0,k0,m) = res[m].r; CH(0,k0+1,m) = res[m].i; }
+          }
+        if (k0<l1)
+          {
+          cc2[0] = {CC(0,0,k0), Tfd(0)};
+          for (size_t m=1; m<=ip/2; ++m)
+            {
+            cc2[m] = {CC(ido-1,2*m-1,k0),CC(0,2*m,k0)};
+            cc2[ip-m] = {CC(ido-1,2*m-1,k0),-CC(0,2*m,k0)};
+            }
+          auto res = cplan->exec(cc2, ch2, subbuf, fwd, nthreads);
+          for (size_t m=0; m<ip; ++m)
+            CH(0,k0,m) = res[m].r;
           }
         if (ido==1) return ch;
         for (size_t k=0; k<l1; ++k)

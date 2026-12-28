@@ -87,14 +87,17 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   17 19 23 31 127 51       generic real radix (prime < 135), alone and inside
   137 139 411 1009         rfftpblue (prime factor >= 135)
   323 19043 (137*139)      generic radix / rfftpblue with ido > 1
+                           rfftpblue transforms pairs of real sequences for
+                           index 0: 411 a pair and a single one (l1=3), N-D
+                           lines of 274 (2*137) only a pair (l1=2), else single
   15 105 3125 15015        real multipass
   2^20 78732 118098, nthreads 4
                            1-D r2c/c2r with threads: its complex FFT of length
                            N/2 (2^19, 2*3^9, 3^10) is a four-step plan (78732
                            f32: not), and the pair loops (for_pairs) run on
                            its threads, too
-  N-D lines of 14 1000 1022 1024 2048 20000
-                           real passes (1000, 1024, 2048, 14), complexify
+  N-D lines of 14 274 1000 1022 1024 2048 20000
+                           real passes (1000, 1024, 2048, 14, 274), complexify
                            without SIMD (1022 has factor 73, 20000 > 10000)
   (2, 20000), (2, 300000) axis 1
                            r2c/c2r, contiguous lines (line_groups, as in
@@ -343,7 +346,7 @@ def test_r2c_c2r_1d_threads(dtype, n):
           f"c2r threads {n}")
 
 
-@pmp("shape, axis", [((3, 14), 1), ((3, 1000), 1), ((3, 1022), 1), ((3, 1024), 1),
+@pmp("shape, axis", [((3, 14), 1), ((5, 274), 1), ((3, 1000), 1), ((3, 1022), 1), ((3, 1024), 1),
                      ((3, 2048), 1), ((2, 20000), 1), ((2, 300000), 1), ((1000, 3), 0), ((17, 5), 0),
                      ((20, 256), 0), ((512, 128), 0)])
 @pmp("dtype", dtypes)
