@@ -425,18 +425,44 @@ template<size_t R, bool fwd, typename Tfs, typename V>
 /* Singleton's algorithm for an odd length n known at run time, O(n^2): from
    t[j]=x[j+1]+x[n-1-j] and t[h+j]=x[j+1]-x[n-1-j] (j<h=(n-1)/2) it passes to
    f(k,a,b), k=1..h, a=x0+sum_j t[j]*cos(2pi(j+1)k/n) and b=sum_j t[h+j]*sin(..);
-   the outputs are a-+ib (k) and a+-ib (n-k). cs[m] = exp(2*pi*i*m/n). */
+   the outputs are a-+ib (k) and a+-ib (n-k). cs[m] = exp(2*pi*i*m/n).
+   singleton_block does this for K consecutive k at once: the sums of a single
+   k would leave most of the CPU's FMA units waiting for the previous term. */
+template<size_t K, typename Tfs, typename C, size_t M, typename F>
+  DUCC0_ALWAYS_INLINE void singleton_block(size_t k, const array<C,M> &t, const C &x0, size_t n, const Cmplx<Tfs> *cs, F &&f)
+  {
+  const size_t h=(n-1)/2;
+  array<C,K> a, b;
+  array<size_t,K> m;
+  static_for<K>([&](auto i) DUCC0_LAMBDA_INLINE
+    { m[i]=k+i; a[i]=x0+t[0]*cs[k+i].r; b[i]=t[h]*cs[k+i].i; });
+  for (size_t j=1; j<h; ++j)
+    static_for<K>([&](auto i) DUCC0_LAMBDA_INLINE
+      { m[i]+=k+i; m[i]-=(m[i]>=n) ? n : 0; a[i]+=t[j]*cs[m[i]].r; b[i]+=t[h+j]*cs[m[i]].i; });
+  static_for<K>([&](auto i) DUCC0_LAMBDA_INLINE{ f(k+i, a[i], b[i]); });
+  }
+/* GCC on x86 keeps the sums of four such chains on the stack if they are pairs
+   of floats (a single complex value or two SIMD lanes); then one at a time is
+   faster (Ryzen 7840U, c2c and r2c f32 of length 2p and 3p: up to 1.8x). */
+template<typename T> constexpr inline size_t vec_bytes = sizeof(T);
+template<typename T> constexpr inline size_t vec_bytes<Cmplx<T>> = is_arithmetic_v<T> ? 2*sizeof(T) : sizeof(T);
+template<typename Tfs, typename C> constexpr inline bool singleton_blocked =
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
+  !(is_same_v<Tfs,float> && (vec_bytes<C> == 8));
+#else
+  true;
+#endif
 template<typename Tfs, typename C, size_t M, typename F>
   DUCC0_ALWAYS_INLINE void singleton_rt(const array<C,M> &t, const C &x0, size_t n, const Cmplx<Tfs> *cs, F &&f)
   {
   const size_t h=(n-1)/2;
-  for (size_t k=1; k<=h; ++k)
+  size_t k=1;
+  if constexpr (singleton_blocked<Tfs,C>)
     {
-    C a=x0+t[0]*cs[k].r, b=t[h]*cs[k].i;
-    for (size_t j=1, m=k; j<h; ++j)
-      { m+=k; m-=(m>=n) ? n : 0; a+=t[j]*cs[m].r; b+=t[h+j]*cs[m].i; }
-    f(k, a, b);
+    for (; k+4<=h+1; k+=4) singleton_block<4>(k, t, x0, n, cs, f);
+    if (k+2<=h+1) { singleton_block<2>(k, t, x0, n, cs, f); k+=2; }
     }
+  for (; k<=h; ++k) singleton_block<1>(k, t, x0, n, cs, f);
   }
 // in-place DFT of an odd length n<=M known at run time
 template<bool fwd, typename Tfs, typename C, size_t M>
