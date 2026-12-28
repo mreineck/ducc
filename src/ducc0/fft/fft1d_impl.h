@@ -889,7 +889,8 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
             && ((M/rr)%vlen==0) && ((it!=factors.begin()) || ((factors[1]&(factors[1]-1))==0)))
             { rotate(it, it+1, factors.end()); break; }
       size_t r = factors.back(), r0 = factors[0];
-      if (l2 && ((r==4) || (r==8)) && ((M/r)%vlen==0)) rlast = r;
+      if (l2 && cfftpass<Tfs>::many_streams_ok(M)  // r*vlen output streams
+        && ((r==4) || (r==8)) && ((M/r)%vlen==0)) rlast = r;
       if (l2 && (factors.size()>1) && ((r0==2) || (r0==4) || (r0==8))) rfirst = r0;
       if (rlast || rfirst)
         for (size_t i=0, l1=1; i+(rlast>0)<factors.size(); l1*=factors[i++])
@@ -1435,6 +1436,19 @@ template<size_t vl, typename Tfs> Tcpass<Tfs> make_soa(size_t ip, const Troots<T
   return {};
   }
 #endif
+
+/* A pass of radix 8 over N elements reads and writes 8 streams at a distance of
+   N/8 elements. If the power of two in N, times the element size, reaches the
+   size of the L1, they fall into so few of its sets that they fill them. With
+   vectors of 16 bytes (NEON, SSE2) an element is smaller than a cache line:
+   then lines are evicted before they are complete, and have to be loaded
+   again. (With longer vectors radix 8 remained faster.) */
+template<typename Tfs> bool cfftpass<Tfs>::many_streams_ok(size_t N)
+  {
+  constexpr size_t elbytes = fft1d_max_simdlen<Tfs>*sizeof(Cmplx<Tfs>);
+  const size_t pow2 = N & (~N+1);  // the largest power of two dividing N
+  return (elbytes>32) || (pow2*elbytes<cache_info().l1);
+  }
 
 template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
   size_t ido, size_t ip, const Troots<Tfs> &roots, bool vectorize, size_t nthreads)
