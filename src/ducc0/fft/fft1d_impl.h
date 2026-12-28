@@ -504,9 +504,15 @@ template<size_t vlen, typename Tfv> DUCC0_ALWAYS_INLINE void transpose(array<Cmp
   static_for<vlen>([&](auto k) DUCC0_LAMBDA_INLINE{ v[k]={re[k],im[k]}; });
   }
 
+/* Primes without a codelet up to this one: the generic O(p^2) pass, for complex
+   and real data. Larger ones: Rader or Bluestein. The limit is where they break
+   even on average (Apple M4 and Zen 4 with SSE2, AVX2 and AVX-512); below, they
+   also have 1.3 to 3 times the rounding error of the generic pass. */
+constexpr size_t generic_max = 50;
+
 /* Radix-R pass, with the DFT of length R generated at compile time, or, for
-   R0==0, of an odd length R known at run time (primes 17..89 inside
-   composite lengths: the O(R^2) dft_rt). Indexing as in FFTPACK: input
+   R0==0, of an odd length R<=generic_max known at run time (the O(R^2) dft_rt).
+   Indexing as in FFTPACK: input
    cc[i+ido*(j+R*k)], output ch[i+ido*(k+l1*j)], where output j>0 is
    multiplied by the twiddle w^(l1*i*j). exec works on interleaved complex
    data of any type, exec_planar on real and imaginary planes of scalar data,
@@ -516,7 +522,7 @@ template <size_t R0, typename Tfs> class cfftpR: public cfftpass_impl<cfftpR<R0,
   {
   private:
     using typename cfftpass<Tfs>::Tcs;
-    static constexpr size_t vl = fft1d_max_simdlen<Tfs>, L = R0 ? R0 : 89;  // L: capacity of the butterfly
+    static constexpr size_t vl = fft1d_max_simdlen<Tfs>, L = R0 ? R0 : generic_max;  // L: capacity of the butterfly
     // compile-time loop count n, or 0 (a runtime loop) if the radix is not known at compile time
     static constexpr size_t ct(size_t n) { return R0 ? n : 0; }
     size_t l1, ido, ip;  // ip: the runtime radix (R0==0)
@@ -1488,16 +1494,11 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
     case 13: return make_shared<cfftpR<13,Tfs>>(l1, ido, roots);
 #endif
     }
-  /* Primes up to about 50 inside a composite length: the generic O(ip^2)
-     pass is fastest; up to about 90 for scalar data with many butterflies,
-     over which it can vectorize. 11 and 13 as the whole transform only get
-     here if they have no codelet above; Bluestein would be slower, with twice
-     the rounding error. Any other prime as the whole transform, or a larger
-     prime factor: convolution algorithms, which plan their sub-transforms
-     with make_pass. Rader needs FFTs of length ip-1; it wins when these need
-     only codelet passes and can use SIMD lanes (ip-1 divisible by 4),
-     otherwise Bluestein's padded power-of-two-like length is faster. */
-  if ((ip<=13) || ((l1*ido>1) && (ip<((vectorize && (l1*ido>10)) ? 90 : 50))))
+  /* Larger primes: convolution algorithms, which plan their sub-transforms with
+     make_pass. Rader needs FFTs of length ip-1; it wins when these need only
+     codelet passes and can use SIMD lanes (ip-1 divisible by 4), otherwise
+     Bluestein's padded power-of-two-like length is faster. */
+  if (ip<=generic_max)
     return make_shared<cfftpR<0,Tfs>>(l1, ido, roots, ip);
 #ifndef DUCC0_COMPACT_FFT
   if (((ip-1)%4==0) && (util1d::prime_factors(ip-1).back()<=13))
@@ -1538,7 +1539,7 @@ template <size_t R0, typename Tfs> class rfftpR: public rfftpass_impl<rfftpR<R0,
   {
   private:
     using Tcs = Cmplx<Tfs>;
-    static constexpr size_t vl = fft1d_max_simdlen<Tfs>, L = R0 ? R0 : 134;  // L: capacity of the butterfly
+    static constexpr size_t vl = fft1d_max_simdlen<Tfs>, L = R0 ? R0 : generic_max;  // L: capacity of the butterfly
     static constexpr bool even = (R0>0) && ((R0&1)==0);
     // compile-time loop count n, or 0 (a runtime loop) if the radix is not known at compile time
     static constexpr size_t ct(size_t n) { return R0 ? n : 0; }
@@ -2275,8 +2276,8 @@ template<typename Tfs> Trpass<Tfs> rfftpass<Tfs>::make_pass(size_t l1,
     case 13: return make_shared<rfftpR<13,Tfs>>(l1, ido, roots);
 #endif
     }
-  // other primes: the generic pass, from 135 on Bluestein (via a complex plan)
-  if (ip<135)
+  // other primes: the generic pass, or a convolution (via a complex plan)
+  if (ip<=generic_max)
     return make_shared<rfftpR<0,Tfs>>(l1, ido, roots, ip);
   return make_shared<rfftpblue<Tfs>>(l1, ido, ip, roots, vectorize, nthreads);
   }

@@ -31,14 +31,16 @@ Complex, single contiguous 1-D transforms (plan with vectorize=true):
   6, 10, 12, 14            multipass of codelets (below 16: no SoA plan)
   15 105 143 1287 2187 3125 15015
                            odd: planar multipass (codelet passes on re/im planes)
-  51 323 327               planar multipass with the generic odd radix 17..109
-  339 (3*113)              multipass with a Rader pass inside (not planar)
+  17 19 23 29 31 37 41 43 47
+                           generic odd radix alone
+  51 323 2021 (43*47)      planar multipass with the generic odd radix
+  327 (3*109) 339 (3*113)  multipass with a Rader pass inside (not planar)
   381 (3*127)              multipass with a Bluestein pass inside (last pass, ido=1)
   12769 (113^2) 15481 (113*137) 16637 (127*131)
                            Rader / Bluestein passes with ido > 1 (not the last factor)
-  17 29 37 41 53 61 73 89 97 101 109 113 1009 7681 65537
+  53 61 73 89 97 101 109 113 1009 7681 65537
                            Rader: whole prime, (p-1)%4==0 and 13-smooth
-  19 23 31 43 47 127 137 1013 4099
+  59 127 137 1013 4099
                            Bluestein: the other primes (137: 136=8*17)
   16 32 64 ... 2^17, 48 96 768 6144 3*2^15, 100 1000 10^4 10^5, 30030
                            SoA plan cfftp_soa at the widest vl with N%vl==0
@@ -46,8 +48,11 @@ Complex, single contiguous 1-D transforms (plan with vectorize=true):
                            resp. 256 (f32) on, half / quarter width below
   18 20 30 36 50 72 500 4374 6250
                            SoA plan at half / quarter width (N%vl != 0)
-  34 (2*17) 76 (4*19) 184 (8*23) 1808 (16*113) 2032 (16*127)
-                           SoA plan whose inner length M is a Rader/Bluestein prime
+  34 (2*17) 76 (4*19) 184 (8*23)
+                           SoA plan whose inner length M is a prime for the
+                           generic odd radix (on SIMD data)
+  1808 (16*113) 2032 (16*127)
+                           the same with a Rader / Bluestein prime
   144 2592 (2^5*3^4)       SoA plan with radix-9 passes next to power-of-two
                            ones (factorize takes 9 also for even lengths)
   2304 6912 (2^8*3^3)      SoA plan in L2 that moves a radix 8 or 4 behind the 9
@@ -71,6 +76,9 @@ N-D (general_nd):
   (6, 1024) axis 1         contiguous lines on the row-wise SoA path
   (16, 60), (33, 17), (5, 7, 9)
                            SIMD over lines, strided and contiguous axes
+  (16, 61), (16, 137) axis 1
+                           SIMD over lines of a prime length: Rader, Bluestein
+                           ((33, 17): generic odd radix)
   (15, 15) axes (0, 1)     lines left over after the full-width groups at half
                            and quarter width (15 = 8+4+2+1), both kinds of axes
   (8, 72) axes (0, 1)      lines of an even length with a radix-9 pass (72: 8 9)
@@ -84,8 +92,8 @@ Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
   1..13, 6, 10, 12         rfftpR codelets 2,3,4,5,7,9,11,13 and multipass
   32 64 100 128 1024 4096 12288 4374 65536 100000 2^20
                            rfftp_complexify (even, N >= 4*vl)
-  17 19 23 31 127 51       generic real radix (prime < 135), alone and inside
-  137 139 411 1009         rfftpblue (prime factor >= 135)
+  17 19 23 31 47 51        generic real radix (prime < 50), alone and inside
+  53 127 137 139 411 1009  rfftpblue (larger prime factor)
   323 19043 (137*139)      generic radix / rfftpblue with ido > 1
                            rfftpblue transforms pairs of real sequences for
                            index 0: 411 a pair and a single one (l1=3), N-D
@@ -211,9 +219,10 @@ def crand(shape, dtype, seed):
 
 len_c1d = ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
            + [15, 105, 143, 1287, 2187, 3125, 15015]
-           + [51, 323, 327, 339, 381, 12769, 15481, 16637]
-           + [17, 29, 37, 41, 53, 61, 73, 89, 97, 101, 109, 113, 1009, 7681, 65537]
-           + [19, 23, 31, 43, 47, 127, 137, 1013, 4099]
+           + [17, 19, 23, 29, 31, 37, 41, 43, 47]
+           + [51, 323, 2021, 327, 339, 381, 12769, 15481, 16637]
+           + [53, 61, 73, 89, 97, 101, 109, 113, 1009, 7681, 65537]
+           + [59, 127, 137, 1013, 4099]
            + [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 2**17]
            + [48, 96, 768, 6144, 3*2**15, 100, 1000, 10**4, 10**5, 30030]
            + [18, 20, 30, 36, 50, 72, 500, 4374, 6250]
@@ -275,7 +284,8 @@ def test_c2c_fourstep(dtype, axes):
 
 
 @pmp("shape, axes", [((6, 1024), (1,)), ((6, 1024), (0, 1)), ((16, 60), (0,)),
-                     ((16, 60), (1, 0)), ((33, 17), (0, 1)), ((5, 7, 9), (0, 2)),
+                     ((16, 60), (1, 0)), ((33, 17), (0, 1)), ((16, 61), (1,)),
+                     ((16, 137), (1,)), ((5, 7, 9), (0, 2)),
                      ((5, 7, 9), (2, 1, 0)), ((15, 15), (0, 1)),
                      ((8, 72), (0, 1)),
                      ((32, 32, 32), (0, 1, 2))])
@@ -294,8 +304,8 @@ def test_c2c_nd(shape, axes, dtype):
 
 len_r1d = ([1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13]
            + [32, 64, 100, 128, 1024, 4096, 12288, 4374, 65536, 100000, 2**20]
-           + [17, 19, 23, 31, 127, 51]
-           + [137, 139, 411, 1009, 323, 19043]
+           + [17, 19, 23, 31, 47, 51]
+           + [53, 127, 137, 139, 411, 1009, 323, 19043]
            + [15, 105, 3125, 15015])
 
 
