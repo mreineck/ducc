@@ -59,9 +59,8 @@ Complex, single contiguous 1-D transforms (plan with vectorize=true):
                            to fuse it with the final step
 Four-step plan cfftp_fourstep (make_pass, vectorize, split N=n1*n2 with
 16<=n1<=n2; steps via general_axis): on one thread for N>=131072 with
-N%16 != 0; on 2 threads for data of more than 2*L2, on 3 and more once the
-cost model says so (about 600 KB on 3, 300-400 KB on 4-8 threads; with the
-pool's parallel_region_cost_ns()):
+N%16 != 0; on several threads once the cost model says so (about 800 KB on 2,
+300-400 KB on 3 and more; with the pool's parallel_region_cost_ns()):
   177147 (3^11), 354294    N%16 != 0, one thread (contiguous and strided)
   2^17, 75000              with 4 threads (75000 = 8*3*5^5: below 131072)
   10^6                     with 2 threads

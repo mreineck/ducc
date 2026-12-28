@@ -1442,14 +1442,15 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
   MR_assert(ip>=1, "no zero-sized FFTs");
   if (vectorize && (l1==1) && (ido==1))  // a single transform of scalar data
     {
-    /* On t>2 threads four steps cost about 2.3 single-thread transforms spread
-       over t threads plus three parallel regions; a single-thread transform
-       costs ~0.0135 ns per byte and log2(ip). */
+    /* On t threads four steps cost about 1.6 single-thread transforms spread
+       over t threads plus three parallel regions (measured: 1.2 on Apple M4,
+       where the threads share an L2, about 2 on Zen 4); a single-thread
+       transform costs ~0.0135 ns per byte and log2(ip). */
     constexpr size_t fourstep_min_1thread=131072;
     const size_t bytes = ip*sizeof(Cmplx<Tfs>);
-    double t1 = 0.0135*double(bytes)*std::log2(double(ip)), nt=double(nthreads);
-    bool threaded = (nthreads==2) ? (bytes>2*cache_info().l2)
-      : (nthreads>2) && (t1*(1.-2.3/nt) > 3.*parallel_region_cost_ns(nthreads));
+    const double t1 = 0.0135*double(bytes)*std::log2(double(ip));
+    const bool threaded = (nthreads>1)
+      && (t1*(1.-1.6/double(nthreads)) > 3.*parallel_region_cost_ns(nthreads));
     if (((ip>=fourstep_min_1thread) && (ip%16!=0)) || threaded)
       if (size_t n1=fourstep_split(ip))
         return make_shared<cfftp_fourstep<Tfs>>(n1, ip/n1, roots);
