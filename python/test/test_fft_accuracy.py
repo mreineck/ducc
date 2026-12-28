@@ -85,7 +85,8 @@ N-D (general_nd):
   Bunches of 16-64 lines (lines_per_bunch) at a critical stride: multiples
   of 4 KB (the four-step cases above, (20, 256) below), multiples of 1 KB only
   in arrays of several MB; on one thread also strides of 4 KB and more in
-  arrays larger than the last-level cache. All take the same walk.
+  arrays larger than the last-level cache (not on Apple M). All take the same
+  walk.
   (32, 32, 32), nthreads 2 lines spread over several threads (thread_count's
                            cost model: from about 180 KB on 2 threads)
 Real (rfftpass make_pass; 1-D: vectorize=true, N-D lines: false):
