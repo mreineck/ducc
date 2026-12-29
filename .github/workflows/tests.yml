@@ -158,7 +158,9 @@ jobs:
       - name: Build and install with clang-cl on Windows
         if: matrix.platform.compiler == 'clang-cl'
         shell: bash
-        run: ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} CMAKE_GENERATOR_TOOLSET=ClangCL python -m pip install --user .
+        run: |
+          ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} CMAKE_GENERATOR_TOOLSET=ClangCL python -m pip install --user .
+          python -c "import ducc0; print(ducc0.misc.native_vector_lengths())"
 
       - name: Verify binding
         run: python -c "import ducc0; assert ducc0.__wrapper__ == '${{ matrix.binding }}'; print(ducc0.__wrapper__)"
