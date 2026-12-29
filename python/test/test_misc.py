@@ -130,3 +130,125 @@ def test_vdot_scalars_match_zero_dimensional_arrays():
              (np.complex64(1.+2.j), np.complex64(3.+4.j)))
     for a, b in cases:
         assert ducc0.misc.vdot(a, b) == ducc0.misc.vdot(np.array(a), np.array(b))
+
+
+def _mcm_explicit(spec, op, l1, l2):
+    # explicit summation over Wigner 3j symbols
+    def w3j(m):
+        l3min, res = ducc0.misc.wigner3j_int(l1, l2, m, -m)
+        out = np.zeros(l1+l2+1)
+        out[l3min:l3min+len(res)] = res
+        return out
+
+    if min(l1, l2) < (0, 2, 2, 2)[op]:
+        return 0.
+    a = w3j(0 if op < 2 else 2)
+    b = w3j(0 if op == 0 else 2)
+    l3 = np.arange(l1+l2+1)
+    parity = (l1+l2+l3) % 2 == (1 if op == 3 else 0)
+    s = np.zeros(l1+l2+1)
+    n = min(len(s), len(spec))
+    s[:n] = spec[:n]
+    return np.sum((s*(2*l3+1)/(4*np.pi)*a*b)[parity])
+
+
+def _mcm(spec, optype, shape, dtype=np.float64, nthreads=1, toeplitz=(-1, -1, -1)):
+    nmat = sum(2 if op == 4 else 1 for op in optype)
+    res = np.full((nmat,)+shape, np.nan, dtype=dtype)
+    return ducc0.misc.experimental.coupling_matrix_rect(
+        spec, optype=optype, res=res, nthreads=nthreads, l_exact=toeplitz[0],
+        l_toeplitz=toeplitz[1], dl_band=toeplitz[2])
+
+
+@pmp("shape", [(1, 1), (2, 3), (3, 2), (1, 40), (40, 3), (41, 41), (50, 21), (12, 57)])
+@pmp("lmax_spec", (0, 1, 7, 60, 150))
+@pmp("dtype", (np.float32, np.float64))
+@pmp("nthreads", (1, 2))
+def test_coupling_matrix(shape, lmax_spec, dtype, nthreads):
+    rng = np.random.default_rng(42)
+    optype = (4, 0, 3, 1, 2, 0)
+    spec = rng.uniform(0., 1., (len(optype), lmax_spec+1))
+    res = _mcm(spec, optype, shape, dtype, nthreads)
+    imat = 0
+    for sp, op in zip(spec, optype):
+        for op2 in ((2, 3) if op == 4 else (op,)):
+            ref = np.array([[_mcm_explicit(sp, op2, l1, l2) for l2 in range(shape[1])]
+                            for l1 in range(shape[0])])
+            assert_allclose(res[imat], ref, rtol=0,
+                            atol=1e-6 if dtype == np.float32 else 1e-12)
+            imat += 1
+
+
+@pmp("red", (False, True))
+def test_coupling_matrix_large(red):
+    lmax = 1200
+    rng = np.random.default_rng(42)
+    spec = rng.uniform(0., 1., (3, 2*lmax+1))
+    if red:
+        spec /= (1+np.arange(2*lmax+1)/10)**3
+    res = _mcm(spec, (0, 1, 4), (lmax+1, lmax+1), nthreads=2)
+    for l1 in (2, 3, 37, 149, 150, 151, 600, 1199, 1200):
+        for l2 in (2, 36, 38, 150, 151, 590, 1200):
+            for imat, (isp, op) in enumerate(((0, 0), (1, 1), (2, 2), (2, 3))):
+                ref = _mcm_explicit(spec[isp], op, l1, l2)
+                scale = np.sqrt(_mcm_explicit(spec[isp], min(op, 2), l1, l1)
+                                * _mcm_explicit(spec[isp], min(op, 2), l2, l2)) \
+                    if op != 1 else np.sqrt(_mcm_explicit(spec[isp], 0, l1, l1)
+                                            * _mcm_explicit(spec[isp], 2, l2, l2))
+                assert_allclose(res[imat, l1, l2], ref, rtol=0, atol=1e-10*scale)
+
+
+@pmp("shape", [(61, 61), (81, 61), (61, 81)])
+def test_coupling_matrix_toeplitz(shape):
+    l_exact, l_toeplitz, dl_band = 20, 40, 10
+    spec = 1./(1+np.arange(2*max(shape)))[None]**2
+    exact = _mcm(spec, (0,), shape)[0]
+    res = _mcm(spec, (0,), shape, toeplitz=(l_exact, l_toeplitz, dl_band))[0]
+    # unchanged below l_exact, and for the diagonal
+    assert_allclose(res[:l_exact+1], exact[:l_exact+1], rtol=1e-12)
+    assert_allclose(res[:, :l_exact+1], exact[:, :l_exact+1], rtol=1e-12)
+    assert_allclose(np.diag(res), np.diag(exact), rtol=1e-12)
+    # constant correlation coefficient for l>l_toeplitz
+    n = min(shape)
+    d = np.sqrt(np.diag(exact))
+    corr = res[:n, :n]/np.outer(d, d)
+    for i in range(l_toeplitz, n-3):
+        assert_allclose(corr[i, i+3], corr[l_toeplitz, l_toeplitz+3], rtol=1e-12)
+
+
+@pmp("lmax_spec", (5, 700))
+@pmp("nthreads", (1, 3))
+def test_coupling_matrix_strides(lmax_spec, nthreads):
+    # large enough for several blocks of columns; for the small lmax_spec, many
+    # of them are zero
+    shape = (300, 900)
+    spec = np.random.default_rng(42).uniform(0., 1., (3, lmax_spec+1))
+    ref = _mcm(spec, (0, 1, 4), shape)
+    for l1, l2 in ((2, 2), (2, 7), (5, 899), (64, 69), (299, 304), (299, 299), (280, 899)):
+        for imat, (isp, op) in enumerate(((0, 0), (1, 1), (2, 2), (2, 3))):
+            assert_allclose(ref[imat, l1, l2], _mcm_explicit(spec[isp], op, l1, l2),
+                            rtol=0, atol=1e-10)
+    assert_allclose(ref[:, :, :300], ref[:, :, :300].transpose((0, 2, 1)), rtol=0, atol=0)
+
+    for res in (np.full((4,)+shape, np.nan, order="F"),
+                np.full((4, 600, 1800), np.nan)[:, ::-2, ::-2]):
+        ducc0.misc.experimental.coupling_matrix_rect(
+            spec, optype=(0, 1, 4), res=res, nthreads=nthreads)
+        assert_allclose(res, ref, rtol=0, atol=1e-12)
+    res = _mcm(spec, (0, 1, 4), shape[::-1], nthreads=nthreads)
+    assert_allclose(res.transpose((0, 2, 1)), ref, rtol=0, atol=1e-12)
+
+
+def test_coupling_matrix_bad_arguments():
+    spec = np.ones((1, 10))
+    with pytest.raises(RuntimeError):
+        _mcm(spec, (5,), (5, 5))
+    with pytest.raises(RuntimeError):
+        _mcm(spec, (0, 0), (5, 5))
+    with pytest.raises(RuntimeError):
+        _mcm(spec, (0,), (5, 5), toeplitz=(2, -1, 2))
+    with pytest.raises(RuntimeError):
+        _mcm(spec, (0,), (5, 5), toeplitz=(2, 5, 2))
+    with pytest.raises(RuntimeError):
+        ducc0.misc.experimental.coupling_matrix_rect(
+            spec, optype=(4,), res=np.zeros((1, 5, 5)))

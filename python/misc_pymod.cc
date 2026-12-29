@@ -1342,62 +1342,26 @@ nthreads(optional): int
     Number of threads to use. Defaults to 1
 )""";
 
-template<size_t opmask, typename Tout> static NpArr Py2_coupling_matrix_rect
+template<typename Tout> static NpArr Py2_coupling_matrix_rect
   (const CNpArr &spec_, const vector<int> &optype, const NpArr &mat_,
    size_t nthreads, int l_exact, int l_toeplitz, int dl_band)
   {
   auto spec = to_cmav<double,2>(spec_);
-  auto nspec = spec.shape(0);
-  MR_assert(spec.shape(1)>=1, "spec.shape[1] is too small.");
-  MR_assert(optype.size()==nspec, "bad optype size");
-  size_t nmat=0;
-  for (auto op: optype)
-    nmat += (op<4) ? 1 : 2;
   auto mat = to_vmav<Tout,3>(mat_);
-  MR_assert(mat.shape(0)==nmat, "nmat mismatch");
   {
   py::gil_scoped_release release;
-  coupling_matrix_rect<opmask, Tout>(spec, mat, optype,
+  coupling_matrix_rect<Tout>(spec, mat, optype,
     l_exact, l_toeplitz, dl_band, nthreads);
   }
   return mat_;
   }
 NpArr Py_coupling_matrix_rect
-  (const CNpArr &spec_, const vector<int> &optype, const NpArr &mat_,
+  (const CNpArr &spec, const vector<int> &optype, const NpArr &mat,
    size_t nthreads, int l_exact, int l_toeplitz, int dl_band)
   {
-  bool singleprec = isPyarr<float>(mat_);
-  auto spec = to_cmav<double,2>(spec_);
-  auto nspec = spec.shape(0);
-  MR_assert(optype.size()==nspec, "bad optype size");
-  size_t opmask=0;
-  for (auto op: optype)
-    {
-    MR_assert((op>=0) && (op<5), "bad optype entry");
-    opmask |= (op==4) ? 12 : (size_t(1)<<op);
-    }
-#define DUCC0_COUPLING_MACRO(mask) \
-  if (opmask==mask) \
-    return singleprec ? \
-      Py2_coupling_matrix_rect<mask,float>(spec_, optype, mat_, nthreads, l_exact, l_toeplitz, dl_band) : \
-      Py2_coupling_matrix_rect<mask,double>(spec_, optype, mat_, nthreads, l_exact, l_toeplitz, dl_band);
-  DUCC0_COUPLING_MACRO(1)
-  DUCC0_COUPLING_MACRO(2)
-  DUCC0_COUPLING_MACRO(3)
-  DUCC0_COUPLING_MACRO(4)
-  DUCC0_COUPLING_MACRO(5)
-  DUCC0_COUPLING_MACRO(6)
-  DUCC0_COUPLING_MACRO(7)
-  DUCC0_COUPLING_MACRO(8)
-  DUCC0_COUPLING_MACRO(9)
-  DUCC0_COUPLING_MACRO(10)
-  DUCC0_COUPLING_MACRO(11)
-  DUCC0_COUPLING_MACRO(12)
-  DUCC0_COUPLING_MACRO(13)
-  DUCC0_COUPLING_MACRO(14)
-  DUCC0_COUPLING_MACRO(15)
-#undef DUCC0_COUPLING_MACRO
-  MR_fail("should not get here");
+  return isPyarr<float>(mat) ?
+    Py2_coupling_matrix_rect<float >(spec, optype, mat, nthreads, l_exact, l_toeplitz, dl_band) :
+    Py2_coupling_matrix_rect<double>(spec, optype, mat, nthreads, l_exact, l_toeplitz, dl_band);
   }
 constexpr const char *Py_coupling_matrix_rect_DS = R"""(
 This is similar to pspy's calc_coupling_spin0and2() method, with the following
@@ -1409,6 +1373,9 @@ differences:
   at the same time.
 - it is possible to specify for every input spectrum which type it is
   and which output should be computed from it
+- the matrices are computed with a recursion in l1 and l2, which only needs
+  O(lmax^2) operations. Since this is fast, there is usually no need for the
+  Toeplitz approximation.
 
 Parameters
 ----------
