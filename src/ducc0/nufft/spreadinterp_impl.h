@@ -975,7 +975,7 @@ template<typename Tcalc, typename Tacc, typename Tcoord, typename Tidx> class Sp
           constexpr auto vlen=hlp.vlen;
           const auto vdata = [&xkv,v]()
             {
-#if defined(_MSC_VER) && !defined(__clang__) // MSVC bug workaround ... aargh
+#if defined(_MSC_VER) // MSVC bug workaround ... aargh
             constexpr size_t vlen=Tsimd::size();
             constexpr size_t nvec2 = (2*SUPP+vlen-1)/vlen;
 #endif
@@ -1120,7 +1120,7 @@ template<typename Tcalc, typename Tacc, typename Tcoord, typename Tidx> class Sp
           constexpr size_t lookahead=10;
           while (auto rng=sched.getNext()) for(auto ix=rng.lo; ix<rng.hi; ++ix)
             {
-#if defined(_MSC_VER) && !defined(__clang__) // MSVC bug workaround ... aargh
+#if defined(_MSC_VER) // MSVC bug workaround ... aargh
             constexpr size_t vlen=Tsimd::size();
             constexpr size_t nvec2 = (2*SUPP+vlen-1)/vlen;
 #endif
@@ -1617,7 +1617,7 @@ if constexpr(SUPP<=8)
           constexpr size_t nvec2 = (2*SUPP+vlen-1)/vlen;
           Tacc * DUCC0_RESTRICT fptr2=reinterpret_cast<Tacc *>(hlp.p0);
           const array<Tsimd, nvec2> xdata = [&]() {
-#if defined(_MSC_VER) && !defined(__clang__) // MSVC bug workaround ... aargh
+#if defined(_MSC_VER) // MSVC bug workaround ... aargh
             constexpr size_t vlen=Tsimd::size();
             constexpr size_t nvec2 = (2*SUPP+vlen-1)/vlen;
 #endif

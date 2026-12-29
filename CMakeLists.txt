@@ -24,34 +24,19 @@ else()
     set (OPTFLAGS "native-strip")
 endif()
 # clang-cl is Clang, but takes MSVC-style command line options.
-if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
-    AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+if (MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set (CLANG_CL ON)
-else()
-    set (CLANG_CL OFF)
 endif()
-set (MULTIARCH OFF)
+# On Windows only Clang works: cl.exe has no explicit SIMD support, and GCC does
+# not align AVX stack variables reliably (https://gcc.gnu.org/PR54412).
 if (OPTFLAGS MATCHES "^multiarch"
-    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set (MULTIARCH ON)
-    elseif (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-        # GCC on Windows does not align AVX stack variables reliably
-        # (https://gcc.gnu.org/PR54412), and cl.exe has no explicit SIMD support.
-        if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-            set (MULTIARCH ON)
-        endif()
-    endif()
-    if (NOT MULTIARCH AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
-        message(WARNING "multiarch builds on Windows require 64-bit Clang")
-    endif()
-endif()
-if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    message(WARNING "ducc0 has no explicit SIMD support for the MSVC compiler; "
-        "many functions will be several times slower than with Clang or GCC. "
-        "To use clang-cl instead, install the Visual Studio component "
-        "\"MSBuild support for LLVM (clang-cl) toolset\" and set the "
-        "environment variable CMAKE_GENERATOR_TOOLSET=ClangCL.")
+    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+    AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+         (CMAKE_SYSTEM_NAME STREQUAL "Windows"
+          AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")))
+    set (MULTIARCH ON)
+else()
+    set (MULTIARCH OFF)
 endif()
 set(PKGNAME ${SKBUILD_PROJECT_NAME})
 set(PKGVERSION ${SKBUILD_PROJECT_VERSION})
@@ -149,7 +134,7 @@ else()
         python/ducc_driver.cc)
 endif()
 
-if (NOT MSVC)
+if (NOT MSVC OR CLANG_CL)
     if (CMAKE_SYSTEM_PROCESSOR MATCHES "ppc|ppc64|powerpc|powerpc64" OR (APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES "ppc|ppc64"))
         # PowerPC arch does not have -march flag.
         set(DUCC0_ARCH_FLAGS "-mtune=native" CACHE STRING "Compiler flags for specifying target architecture.")
@@ -159,9 +144,6 @@ if (NOT MSVC)
         set(DUCC0_ARCH_FLAGS "-march=native" CACHE STRING "Compiler flags for specifying target architecture.")
     endif ()
     message(STATUS "Using GCC/Clang flags: ${DUCC0_ARCH_FLAGS}")
-elseif (CLANG_CL)
-    set(DUCC0_ARCH_FLAGS "-march=native" CACHE STRING "Compiler flags for specifying target architecture.")
-    message(STATUS "Using clang-cl flags: ${DUCC0_ARCH_FLAGS}")
 else ()
     # Check for AVX, AVX512 and SSE support
     message(STATUS "Checking for AVX, AVX512 and SSE support")
