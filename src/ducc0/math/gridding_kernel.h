@@ -530,7 +530,8 @@ const KernelParams &getKernel(size_t idx);
 template<typename T> constexpr inline size_t Wmax()
   { return is_same<T,float>::value ? 8 : 16; }
 
-extern const vector<KernelParams> KernelDB;
+constexpr inline size_t nKernels = 1425;
+extern const array<KernelParams, nKernels> KernelDB;
 
 /*! Returns the 2-parameter ES kernel for the given oversampling factor,
  *  dimensionality, and error that has the smallest support. */

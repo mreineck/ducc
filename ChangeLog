@@ -8,6 +8,9 @@
   - bug fix: when compiled without multithreading support, concurrent calls
     from several threads could corrupt internal caches (FFT plans,
     Gauss-Legendre nodes) - see scipy issue 26967.
+  - multiarch builds are now supported on Windows (x86_64) with clang-cl, and
+    the binary wheels use this. Previously the Windows wheels did not contain
+    any explicit SIMD code. Building with MSVC emits a warning about this.
   - overhaul of the internal multi-dimensional array classes (mav.h),
     contributed by Philipp Arras. Not visible from Python; for C++ users:
     - arrays with run-time and compile-time number of dimensions now share

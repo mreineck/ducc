@@ -58,16 +58,24 @@ namespace py = pybind11;
 
 #include <stdexcept>
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
 
 #ifdef DUCC0_MULTIARCH
 
-// Currently we are only supporting multiarch on Linux x86_64.
+// Currently we are only supporting multiarch on Linux and Windows x86_64.
 // Double check that we are on such a system.
-#if !(defined(__linux__) && defined(__x86_64__))
+#if !((defined(__linux__) || defined(_WIN32)) && defined(__x86_64__))
 #error Multiarch is requested, but not supported on this system yet
 #endif
 
+#ifdef _WIN32
+#include <intrin.h>
+#else
 #include <cpuid.h>
+#endif
 
 namespace ducc0_multiarch {
 
@@ -98,9 +106,16 @@ class x86_features
 
     static cpuid_result cpuid(std::uint32_t leaf, std::uint32_t subleaf)
       {
+#ifdef _WIN32
+      int r[4];
+      __cpuidex(r, int(leaf), int(subleaf));
+      return {std::uint32_t(r[0]), std::uint32_t(r[1]),
+              std::uint32_t(r[2]), std::uint32_t(r[3])};
+#else
       unsigned int eax, ebx, ecx, edx;
       __cpuid_count(leaf, subleaf, eax, ebx, ecx, edx);
       return {eax, ebx, ecx, edx};
+#endif
       }
 
     static bool has_bit(std::uint32_t value, unsigned bit)

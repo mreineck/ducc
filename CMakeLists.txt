@@ -1,5 +1,4 @@
 # TODO:
-# - make multiarch work on Windows x86_64? Do we care enough?
 # - make multiarch work on ARM?
 cmake_minimum_required(VERSION 3.30.3)
 project(${SKBUILD_PROJECT_NAME} LANGUAGES CXX)
@@ -24,12 +23,35 @@ if(DEFINED ENV{DUCC0_OPTIMIZATION})
 else()
     set (OPTFLAGS "native-strip")
 endif()
-if (OPTFLAGS MATCHES "^multiarch"
-    AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
-    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-    set (MULTIARCH ON)
+# clang-cl is Clang, but takes MSVC-style command line options.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+    AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set (CLANG_CL ON)
 else()
-    set (MULTIARCH OFF)
+    set (CLANG_CL OFF)
+endif()
+set (MULTIARCH OFF)
+if (OPTFLAGS MATCHES "^multiarch"
+    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set (MULTIARCH ON)
+    elseif (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+        # GCC on Windows does not align AVX stack variables reliably
+        # (https://gcc.gnu.org/PR54412), and cl.exe has no explicit SIMD support.
+        if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            set (MULTIARCH ON)
+        endif()
+    endif()
+    if (NOT MULTIARCH AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        message(WARNING "multiarch builds on Windows require 64-bit Clang")
+    endif()
+endif()
+if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    message(WARNING "ducc0 has no explicit SIMD support for the MSVC compiler; "
+        "many functions will be several times slower than with Clang or GCC. "
+        "To use clang-cl instead, install the Visual Studio component "
+        "\"MSBuild support for LLVM (clang-cl) toolset\" and set the "
+        "environment variable CMAKE_GENERATOR_TOOLSET=ClangCL.")
 endif()
 set(PKGNAME ${SKBUILD_PROJECT_NAME})
 set(PKGVERSION ${SKBUILD_PROJECT_VERSION})
@@ -60,8 +82,11 @@ if (MULTIARCH)
     # If IPO is on, we risk leaking unknown instruction into lower ABI levels
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION FALSE)
     # Without IPO, the linker needs one section per function to drop unused code
-    set (COMP_OPTS ${COMP_OPTS} -ffunction-sections -fdata-sections)
-    set (LINK_OPTS ${LINK_OPTS} -Wl,--gc-sections)
+    # (with MSVC-style tools, this is the default for optimized builds)
+    if (NOT MSVC)
+        set (COMP_OPTS ${COMP_OPTS} -ffunction-sections -fdata-sections)
+        set (LINK_OPTS ${LINK_OPTS} -Wl,--gc-sections)
+    endif()
     set (DEFS ${DEFS} DUCC0_MULTIARCH)
     # We only build libraries for PSABI levels 1, 3, and 4.
     # Level 2 will most likely not be much faster than level 1,
@@ -134,6 +159,9 @@ if (NOT MSVC)
         set(DUCC0_ARCH_FLAGS "-march=native" CACHE STRING "Compiler flags for specifying target architecture.")
     endif ()
     message(STATUS "Using GCC/Clang flags: ${DUCC0_ARCH_FLAGS}")
+elseif (CLANG_CL)
+    set(DUCC0_ARCH_FLAGS "-march=native" CACHE STRING "Compiler flags for specifying target architecture.")
+    message(STATUS "Using clang-cl flags: ${DUCC0_ARCH_FLAGS}")
 else ()
     # Check for AVX, AVX512 and SSE support
     message(STATUS "Checking for AVX, AVX512 and SSE support")
@@ -157,7 +185,11 @@ endif ()
 
 include_directories(${CMAKE_SOURCE_DIR}/src)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+if(CLANG_CL)
+    # clang-cl ignores most GCC-style options unless they are wrapped in /clang:
+    set (DUCC0_OPT_FLAGS /clang:-O3 /clang:-ffast-math)
+    set (DUCC0_NOOPT_FLAGS /clang:-O0)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     SET(DUCC0_WARN_FLAGS
         -Wfatal-errors -Wfloat-conversion -W -Wall -Wstrict-aliasing
         -Wwrite-strings -Wredundant-decls -Woverloaded-virtual -Wcast-qual
@@ -173,7 +205,9 @@ endif()
 
 # Extra shenanigans for MSVC
 if(MSVC)
-    SET (COMP_OPTS ${COMP_OPTS} "/Zc:preprocessor")
+    if(NOT CLANG_CL)
+        SET (COMP_OPTS ${COMP_OPTS} "/Zc:preprocessor")
+    endif()
     SET (COMP_OPTS ${COMP_OPTS} "/Zc:__cplusplus")
 endif()
 
