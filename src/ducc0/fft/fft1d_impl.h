@@ -269,10 +269,15 @@ template<typename D, typename Tfs> using cfftpass_impl = pass_impl<D, Tfs, cfftp
 template<typename D, typename Tfs> using rfftpass_impl = pass_impl<D, Tfs, rfftpass<Tfs>, type_identity_t>;
 
 struct ct_cs { long double c, s; };
-/* cos and sin of 2*pi*num/den, evaluated at compile time. long double may be
-   just double (e.g. on arm64 macOS), so the angle is reduced exactly, in
-   integers, to the nearest quarter turn q, and the Taylor series of the rest
-   (|x|<=pi/4) is summed from the smallest term: at most 1.6 ulp in double. */
+/* cos and sin of 2*pi*num/den, evaluated at compile time: tables for the odd
+   radices, Taylor series for the twiddles inside the codelets of composite
+   length (den = 6, 12, 16, 24, 32). long double may be just double (e.g. on
+   arm64 macOS), so the angle is reduced exactly, in integers, to the nearest
+   quarter turn q. The series of the rest (|x|<=pi/4) are evaluated by Horner's
+   scheme, starting at the highest power. There is no cancellation: c and s lie
+   in (-0.31,0], and each step multiplies the rounding error of 1+c or 1+s by
+   less than 0.31. In double, the result is at most 0.72 ulp off for these den
+   (but up to 2.6 ulp for other den<=200). */
 DUCC0_CONSTEVAL ct_cs ct_sincos(size_t num, size_t den)
   {
   num %= den;
@@ -299,6 +304,12 @@ DUCC0_CONSTEVAL ct_cs ct_sincos(size_t num, size_t den)
   if (11*xnum==3*den) return {-0.1423148382732851404437926686163697L, 0.9898214418809327323760920377767188L*sfct};
   if (11*xnum==4*den) return {-0.6548607339452850640569250724662936L, 0.7557495743542582837740358439723444L*sfct};
   if (11*xnum==5*den) return {-0.9594929736144973898903680570663277L, 0.2817325568414296977114179153466169L*sfct};
+  if (13*xnum==  den) return { 0.8854560256532098959003755220150989L, 0.4647231720437685456560153351331048L*sfct};
+  if (13*xnum==2*den) return { 0.5680647467311558025118075591275166L, 0.8229838658936563945796174234393820L*sfct};
+  if (13*xnum==3*den) return { 0.1205366802553230533490676874525436L, 0.9927088740980539928007516494925202L*sfct};
+  if (13*xnum==4*den) return {-0.3546048870425356259696378926000185L, 0.9350162426854148234397845998378307L*sfct};
+  if (13*xnum==5*den) return {-0.7485107481711010986346305997013514L, 0.6631226582407952023767854926667663L*sfct};
+  if (13*xnum==6*den) return {-0.9709418174260520271569822762937892L, 0.2393156642875577671487537262602119L*sfct};
   // nothing found in the tables, use compile-time algorithm
   size_t q = (8*num+den)/(2*den);
   constexpr long double pi = 3.141592653589793238462643383279502884197L; //std::numbers::pi_v<long double>
@@ -698,19 +709,28 @@ template <size_t vlen, typename Tfs> class cfftp_soa: public cfftpass<Tfs>
   public:
     /* one transform per line in general_nd: at the full SIMD width from 128
        on, and in registers with >=8 lanes and whole blocks (with fewer lanes
-       or an overlapping block, the per-line overhead outweighs it) */
+       or an overlapping block, the per-line overhead outweighs it); only for
+       N = 2^a 3^b: with a factor 5 SIMD over lines was faster (Ryzen 7840U,
+       64 or 2^21/N lines, f64: 1.05-1.22x for N = 160 ... 5000, f32 out of cache) */
     virtual bool rowwise() const
       {
-      return ((vlen==fft1d_max_simdlen<Tfs>) && (N>=128))
-          || ((vlen>=8) && with_ct_M([](auto){}) && (M%vlen==0));
+      size_t m=N;
+      while ((m&1)==0) m>>=1;
+      while (m%3==0) m/=3;
+      return (m==1) && (((vlen==fft1d_max_simdlen<Tfs>) && (N>=128))
+          || ((vlen>=8) && with_ct_M([](auto){}) && (M%vlen==0)));
       }
 
   private:
+    // whether exec_ct_ may exist for length m: for m>=4*vlen, make_pass prefers
+    // a plan with 2*vlen lanes, if there are such SIMD types
+    static constexpr bool ct_M_ok(size_t m)
+      { return (m>=vlen) && ((m<4*vlen) || (vlen==fft1d_max_simdlen<Tfs>)); }
     // f(integral_constant M) if exec_ct_ exists for M (32 spills, but is still faster); else false
     template<typename F> DUCC0_ALWAYS_INLINE bool with_ct_M(F &&f) const
       {
-      return (M>=vlen) && with_value<4,8,12,16,24,32>(M, [&](auto m) DUCC0_LAMBDA_INLINE
-        { if constexpr (m>=vlen) f(m); });
+      return ct_M_ok(M) && with_value<4,8,12,16,24,32>(M, [&](auto m) DUCC0_LAMBDA_INLINE
+        { if constexpr (ct_M_ok(m)) f(m); });
       }
     /* M==Mc known at compile time: everything in registers, no inner plan
        (not inlined: inlined into exec_, it made the other lengths slower) */
@@ -1446,12 +1466,14 @@ template<typename Tfs> Tcpass<Tfs> cfftpass<Tfs>::make_pass(size_t l1,
     }
   /* Primes up to about 50 inside a composite length: the generic O(ip^2)
      pass is fastest; up to about 90 for scalar data with many butterflies,
-     over which it can vectorize. A prime as the whole transform, or a larger
+     over which it can vectorize. 11 and 13 as the whole transform only get
+     here if they have no codelet above; Bluestein would be slower, with twice
+     the rounding error. Any other prime as the whole transform, or a larger
      prime factor: convolution algorithms, which plan their sub-transforms
      with make_pass. Rader needs FFTs of length ip-1; it wins when these need
      only codelet passes and can use SIMD lanes (ip-1 divisible by 4),
      otherwise Bluestein's padded power-of-two-like length is faster. */
-  if ((l1*ido>1) && (ip<((vectorize && (l1*ido>10)) ? 90 : 50)))
+  if ((ip<=13) || ((l1*ido>1) && (ip<((vectorize && (l1*ido>10)) ? 90 : 50))))
     return make_shared<cfftpR<0,Tfs>>(l1, ido, roots, ip);
 #ifndef DUCC0_COMPACT_FFT
   if (((ip-1)%4==0) && (util1d::prime_factors(ip-1).back()<=13))
