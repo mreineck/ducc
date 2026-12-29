@@ -159,7 +159,7 @@ jobs:
         if: matrix.platform.compiler == 'clang-cl'
         shell: bash
         run: |
-          ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} CMAKE_GENERATOR_TOOLSET=ClangCL python -m pip install --user .
+          ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} VERBOSE=1 CMAKE_GENERATOR_TOOLSET=ClangCL python -m pip install --user -v .
           python -c "import ducc0; print(ducc0.misc.native_vector_lengths())"
 
       - name: Verify binding
