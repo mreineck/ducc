@@ -182,6 +182,8 @@ template<DUCC0_SIMDLIKE Tsimd> inline void unaligned_add(typename Tsimd::value_t
 #if __GNUC__>=5
 #undef DUCC0_NO_SIMD
 #endif
+#elif defined (_MSC_VER) // VERY experimental!!!
+#undef DUCC0_NO_SIMD
 #endif
 #endif
 
