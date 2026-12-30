@@ -168,6 +168,8 @@ include_directories(${CMAKE_SOURCE_DIR}/src)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     if (MSVC) # clang-cl ignores most GCC-style options without this prefix
         set(PRE "/clang:")
+        # disable bogus warnings about "getenv" being deprecated etc.
+        set(DUCC0_WARN_FLAGS ${PRE}-Wno-deprecated-declarations)
     else() # also used for linking, where MSVC-style linkers do not know them
         set(DUCC0_WARN_FLAGS
             -Wfatal-errors -Wfloat-conversion -W -Wall -Wstrict-aliasing
