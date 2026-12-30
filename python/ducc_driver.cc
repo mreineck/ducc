@@ -56,17 +56,20 @@ namespace py = nanobind;
 namespace py = pybind11;
 #endif
 
-#include <stdexcept>
-#include <algorithm>
-
 #ifdef DUCC0_MULTIARCH
 
-// Currently we are only supporting multiarch on Linux x86_64.
+// Currently we are only supporting multiarch on Linux and Windows x86_64.
 // Double check that we are on such a system.
-#if !(defined(__linux__) && defined(__x86_64__))
+#if !((defined(__linux__) || defined(_WIN32)) && defined(__x86_64__))
 #error Multiarch is requested, but not supported on this system yet
 #endif
 
+#include <stdexcept>
+#include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
 #include <cpuid.h>
 
 namespace ducc0_multiarch {

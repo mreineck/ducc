@@ -1,5 +1,4 @@
 # TODO:
-# - make multiarch work on Windows x86_64? Do we care enough?
 # - make multiarch work on ARM?
 cmake_minimum_required(VERSION 3.30.3)
 project(${SKBUILD_PROJECT_NAME} LANGUAGES CXX)
@@ -24,8 +23,14 @@ if(DEFINED ENV{DUCC0_OPTIMIZATION})
 else()
     set (OPTFLAGS "native-strip")
 endif()
+
+# Note: On Windows, CMake sets MSVC for every compiler that takes cl.exe-style
+# options (i.e. for cl.exe and clang-cl). CMAKE_CXX_COMPILER_ID tells them
+# apart: "MSVC" for cl.exe, and "Clang" for clang-cl
 if (OPTFLAGS MATCHES "^multiarch"
-    AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+         (CMAKE_SYSTEM_NAME STREQUAL "Windows"
+          AND CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
     AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     set (MULTIARCH ON)
 else()
@@ -60,8 +65,11 @@ if (MULTIARCH)
     # If IPO is on, we risk leaking unknown instruction into lower ABI levels
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION FALSE)
     # Without IPO, the linker needs one section per function to drop unused code
-    set (COMP_OPTS ${COMP_OPTS} -ffunction-sections -fdata-sections)
-    set (LINK_OPTS ${LINK_OPTS} -Wl,--gc-sections)
+    # (with MSVC-style tools, this is the default for optimized builds)
+    if (NOT MSVC)
+        set (COMP_OPTS ${COMP_OPTS} -ffunction-sections -fdata-sections)
+        set (LINK_OPTS ${LINK_OPTS} -Wl,--gc-sections)
+    endif()
     set (DEFS ${DEFS} DUCC0_MULTIARCH)
     # We only build libraries for PSABI levels 1, 3, and 4.
     # Level 2 will most likely not be much faster than level 1,
@@ -124,7 +132,7 @@ else()
         python/ducc_driver.cc)
 endif()
 
-if (NOT MSVC)
+if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     if (CMAKE_SYSTEM_PROCESSOR MATCHES "ppc|ppc64|powerpc|powerpc64" OR (APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES "ppc|ppc64"))
         # PowerPC arch does not have -march flag.
         set(DUCC0_ARCH_FLAGS "-mtune=native" CACHE STRING "Compiler flags for specifying target architecture.")
@@ -157,24 +165,27 @@ endif ()
 
 include_directories(${CMAKE_SOURCE_DIR}/src)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    SET(DUCC0_WARN_FLAGS
-        -Wfatal-errors -Wfloat-conversion -W -Wall -Wstrict-aliasing
-        -Wwrite-strings -Wredundant-decls -Woverloaded-virtual -Wcast-qual
-        -Wcast-align -Wpointer-arith -Wnon-virtual-dtor
-        -Wzero-as-null-pointer-constant -Wno-psabi)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    if (MSVC) # clang-cl ignores most GCC-style options without this prefix
+        set(PRE "/clang:")
+    else() # also used for linking, where MSVC-style linkers do not know them
+        set(DUCC0_WARN_FLAGS
+            -Wfatal-errors -Wfloat-conversion -W -Wall -Wstrict-aliasing
+            -Wwrite-strings -Wredundant-decls -Woverloaded-virtual -Wcast-qual
+            -Wcast-align -Wpointer-arith -Wnon-virtual-dtor
+            -Wzero-as-null-pointer-constant -Wno-psabi)
+        set(DUCC0_STRIP_FLAGS -s)
+    endif()
 #    set (DUCC0_OPT_FLAGS -O3 -ffp-contract=fast -fexcess-precision=fast -fno-math-errno -fno-signed-zeros -fno-trapping-math -fassociative-math -freciprocal-math)
     # we can use -ffast-math here because the flags will not be used for linking
-    set (DUCC0_OPT_FLAGS -O3 -ffast-math)
-    set (DUCC0_NOOPT_FLAGS -O0)
-    set (DUCC0_DEBUG_FLAGS -g)
-    set (DUCC0_STRIP_FLAGS -s)
+    set(DUCC0_OPT_FLAGS ${PRE}-O3 ${PRE}-ffast-math)
+    set(DUCC0_NOOPT_FLAGS ${PRE}-O0)
+    set(DUCC0_DEBUG_FLAGS -g)
 endif()
 
-# Extra shenanigans for MSVC
-if(MSVC)
-    SET (COMP_OPTS ${COMP_OPTS} "/Zc:preprocessor")
-    SET (COMP_OPTS ${COMP_OPTS} "/Zc:__cplusplus")
+# Extra shenanigans for MSVC (cl.exe)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    SET (COMP_OPTS ${COMP_OPTS} "/Zc:preprocessor" "/Zc:__cplusplus")
 endif()
 
 SET (COMP_OPTS ${COMP_OPTS} ${DUCC0_WARN_FLAGS})

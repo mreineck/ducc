@@ -387,7 +387,7 @@ static void mypow(Tv val, size_t npow, const vector<double> &powlimit,
 static inline void getCorfac(Tv scale, Tv & DUCC0_RESTRICT corfac)
   {
 // not sure why, but MSVC miscompiles the default code
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
   for (size_t i=0; i<Tv::size(); ++i)
     corfac[i] = (scale[i]<0) ? 0. : ((scale[i]<1) ? 1. : sht_fbig);
 #else
