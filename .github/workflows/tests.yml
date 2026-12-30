@@ -27,6 +27,9 @@ on:
           - multiarch
           - all
 
+permissions:
+  contents: read
+
 jobs:
   test:
     if: inputs.mode != 'fast' && inputs.mode != 'multiarch'

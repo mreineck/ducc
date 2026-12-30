@@ -1,6 +1,9 @@
 name: ducc-cpp-tests
 on: [workflow_dispatch]
 
+permissions:
+  contents: read
+
 jobs:
   cpp-tests:
     name: C++ tests
