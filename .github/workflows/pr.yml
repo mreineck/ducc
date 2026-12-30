@@ -1,0 +1,23 @@
+name: PR quick test
+on: [pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    env:
+      DUCC0_OPTIMIZATION: native
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+      - run: python -m pip install --upgrade pytest numpy scipy
+      - run: python -m pip install .
+      - run: python -m pytest python/test -x

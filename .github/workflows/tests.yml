@@ -26,6 +26,17 @@ on:
           - portable
           - multiarch
           - all
+  workflow_call:
+    inputs:
+      binding:
+        type: string
+        default: pybind11
+      python:
+        type: string
+        default: '3.11'
+      mode:
+        type: string
+        default: fast
 
 permissions:
   contents: read
