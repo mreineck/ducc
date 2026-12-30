@@ -1526,4 +1526,59 @@ double bestEpsilon(size_t ndim, bool singleprec,
   return res;
   }
 
+template<typename T> shared_ptr<PolynomialKernel> selectKernel
+  (double ofactor, size_t ndim, double epsilon)
+  {
+  constexpr bool singleprec = is_same<T, float>::value;
+  size_t Wmin = Wmax<T>();
+  size_t idx = KernelDB.size();
+  for (size_t i=0; i<KernelDB.size(); ++i)
+    {
+    if  ((KernelDB[i].ndim==ndim) && (KernelDB[i].singleprec==singleprec)
+      && (KernelDB[i].ofactor<=ofactor) && (KernelDB[i].epsilon<=epsilon)
+      && (KernelDB[i].W<=Wmin))
+      {
+      idx = i;
+      Wmin = KernelDB[i].W;
+      }
+    }
+  return selectKernel(idx);
+  }
+template shared_ptr<PolynomialKernel> selectKernel<float>
+  (double ofactor, size_t ndim, double epsilon);
+template shared_ptr<PolynomialKernel> selectKernel<double>
+  (double ofactor, size_t ndim, double epsilon);
+
+template<typename T> vector<size_t> getAvailableKernels(double epsilon,
+  size_t ndim, double ofactor_min, double ofactor_max)
+  {
+  constexpr bool singleprec = is_same<T, float>::value;
+  vector<double> ofc(20, ofactor_max);
+  vector<size_t> idx(20, KernelDB.size());
+  size_t Wlim = Wmax<T>();
+  for (size_t i=0; i<KernelDB.size(); ++i)
+    {
+    auto ofactor = KernelDB[i].ofactor;
+    size_t W = KernelDB[i].W;
+    if ((KernelDB[i].ndim==ndim) && (KernelDB[i].singleprec==singleprec)
+      && (W<=Wlim) && (KernelDB[i].epsilon<=epsilon)
+      && (ofactor<=ofc[W]) && (ofactor>=ofactor_min))
+      {
+      ofc[W] = ofactor;
+      idx[W] = i;
+      }
+    }
+  vector<size_t> res;
+  for (auto v: idx)
+    if (v<KernelDB.size()) res.push_back(v);
+  MR_assert(!res.empty(),
+    "No appropriate kernel found for the specified combination of parameters\n"
+    "(epsilon, sigma_min, sigma_max, ndim, floating point precision).");
+  return res;
+  }
+template vector<size_t> getAvailableKernels<float>(double epsilon,
+  size_t ndim, double ofactor_min, double ofactor_max);
+template vector<size_t> getAvailableKernels<double>(double epsilon,
+  size_t ndim, double ofactor_min, double ofactor_max);
+
 }}

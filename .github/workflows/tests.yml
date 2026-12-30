@@ -11,6 +11,10 @@ on:
           - pybind11
           - nanobind
           - both
+      python:
+        description: Default Python version
+        required: true
+        default: '3.11'
       mode:
         description: Test mode
         type: choice
@@ -22,13 +26,27 @@ on:
           - portable
           - multiarch
           - all
+  workflow_call:
+    inputs:
+      binding:
+        type: string
+        default: pybind11
+      python:
+        type: string
+        default: '3.11'
+      mode:
+        type: string
+        default: fast
+
+permissions:
+  contents: read
 
 jobs:
   test:
     if: inputs.mode != 'fast' && inputs.mode != 'multiarch'
     name: >-
       ${{ matrix.platform.os }} /
-      ${{ matrix.platform.python || '3.11' }}${{ matrix.platform.compiler && format(' ({0})', matrix.platform.compiler) || '' }} /
+      ${{ matrix.platform.python || inputs.python }}${{ matrix.platform.compiler && format(' ({0})', matrix.platform.compiler) || '' }} /
       ${{ matrix.binding }} /
       ${{ matrix.optimization }}
     runs-on: ${{ matrix.platform.os }}
@@ -106,7 +124,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.platform.python || '3.11' }}
+          python-version: ${{ matrix.platform.python || inputs.python }}
           allow-prereleases: true
 
       - name: Verify free-threaded interpreter
@@ -161,7 +179,7 @@ jobs:
 
   test-fast:
     if: inputs.mode == 'fast'
-    name: ${{ matrix.platform.os }} / 3.11 / ${{ matrix.binding }} / fast
+    name: ${{ matrix.platform.os }} / ${{ matrix.platform.python }} / ${{ matrix.binding }} / fast
     runs-on: ${{ matrix.platform.os }}
     env:
       DUCC0_OPTIMIZATION: native
@@ -170,14 +188,16 @@ jobs:
       matrix:
         platform:
           - os: ubuntu-26.04
+            python: ${{ inputs.python }}
           - os: ubuntu-22.04
+            python: ${{ inputs.python }}
             compiler: gcc-12
         binding: ${{ fromJSON(inputs.binding == 'both' && '["pybind11","nanobind"]' || format('["{0}"]', inputs.binding)) }}
     steps: *test-steps
 
   test-multiarch:
     if: inputs.mode == 'multiarch' || inputs.mode == 'all'
-    name: ${{ matrix.os }} / 3.11 / ${{ matrix.binding }} / multiarch
+    name: ${{ matrix.os }} / ${{ inputs.python }} / ${{ matrix.binding }} / multiarch
     runs-on: ${{ matrix.os }}
     env:
       DUCC0_OPTIMIZATION: multiarch-strip
@@ -194,13 +214,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: ${{ inputs.python }}
 
       - name: Install dependencies
         run: python -m pip install --user --upgrade pytest numpy scipy
 
       - name: Build and install
-        run: ${{ matrix.os == 'windows-2025' && 'CMAKE_GENERATOR_TOOLSET=ClangCL' || '' }} ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --user .
+        run: ${{ runner.os == 'Windows' && 'CMAKE_GENERATOR_TOOLSET=ClangCL' || '' }} ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --user .
 
       - name: Verify binding
         run: python -c "import ducc0; assert ducc0.__wrapper__ == '${{ matrix.binding }}'; print(ducc0.__wrapper__)"
@@ -208,6 +228,10 @@ jobs:
       - name: Check multiarch support
         id: multiarch_support
         run: python python/test/check_multiarch.py --require-multiarch --write-github-output
+
+      - name: Warn about untested levels
+        if: steps.multiarch_support.outputs.v4 != 'true'
+        run: echo "::warning::CPU lacks support for some PSABI levels, their tests are skipped (v3=${{ steps.multiarch_support.outputs.v3 }}, v4=${{ steps.multiarch_support.outputs.v4 }})"
 
       - name: Run x86-64-v1 tests
         env:
