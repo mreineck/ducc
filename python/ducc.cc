@@ -1,6 +1,15 @@
 // IMPORTANT: always include "pybind_utils.h" first, even before standard headers
 #include "ducc0/bindings/pybind_utils.h"
 
+
+// Paranoid check that the compiler has not ignored the architecture flags
+// (apparently clang-cl might partially do this for GCC-style options)
+#if (DUCC0_PSABI_LEVEL==1 && defined(__AVX__)) \
+ || (DUCC0_PSABI_LEVEL>=3 && !defined(__AVX2__)) \
+ || (DUCC0_PSABI_LEVEL>=4 && !defined(__AVX512F__))
+#error compiler flags do not match the PSABI level
+#endif
+
 namespace DUCC0_NAMESPACE {
 
 namespace detail_pymodule_fft { void add_fft(py::module_ &m); }
