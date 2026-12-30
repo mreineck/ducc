@@ -93,7 +93,9 @@ template<typename I> class T_Healpix_Base: public Healpix_Tables
     void xyf2loc(double x, double y, int face, double &z, double &ph,
       double &sth, bool &have_sth) const;
 
+#if 0
     I nest_peano_helper (I pix, int dir) const;
+#endif
 
     typedef I (T_Healpix_Base::*swapfunc)(I pix) const;
 //    using swapfunc = I(I) const;
@@ -146,10 +148,12 @@ template<typename I> class T_Healpix_Base: public Healpix_Tables
     I nest2ring (I pix) const;
     /*! Translates a pixel number from RING to NEST. */
     I ring2nest (I pix) const;
+#if 0
     /*! Translates a pixel number from NEST to its Peano index. */
     I nest2peano (I pix) const;
     /*! Translates a pixel number from its Peano index to NEST. */
     I peano2nest (I pix) const;
+#endif
 
     /*! Returns the number of the pixel which contains the angular coordinates
         (\a z:=cos(theta), \a phi).
