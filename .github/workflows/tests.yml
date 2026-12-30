@@ -209,6 +209,10 @@ jobs:
         id: multiarch_support
         run: python python/test/check_multiarch.py --require-multiarch --write-github-output
 
+      - name: Warn about untested levels
+        if: steps.multiarch_support.outputs.v4 != 'true'
+        run: echo "::warning::CPU lacks support for some PSABI levels, their tests are skipped (v3=${{ steps.multiarch_support.outputs.v3 }}, v4=${{ steps.multiarch_support.outputs.v4 }})"
+
       - name: Run x86-64-v1 tests
         env:
           DUCC0_MAX_PSABI_LEVEL: '1'
