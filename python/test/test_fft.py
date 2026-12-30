@@ -204,12 +204,12 @@ def test_rfftn(shp):
     a = rng.random(shp)-0.5
     tmp1 = rfftn(a)
     tmp2 = fftn(a)
-    part = tuple(slice(0, tmp1.shape[i]) for i in range(tmp1.ndim))
+    part = tuple(slice(0, size) for size in tmp1.shape)
     _assert_close(tmp1, tmp2[part], 1e-15)
     a = a.astype(np.float32)
     tmp1 = rfftn(a)
     tmp2 = fftn(a)
-    part = tuple(slice(0, tmp1.shape[i]) for i in range(tmp1.ndim))
+    part = tuple(slice(0, size) for size in tmp1.shape)
     _assert_close(tmp1, tmp2[part], 5e-7)
 
 
@@ -220,12 +220,12 @@ def test_rfftn2D(shp, axes):
     a = rng.random(shp)-0.5
     tmp1 = rfftn(a, axes=axes)
     tmp2 = fftn(a, axes=axes)
-    part = tuple(slice(0, tmp1.shape[i]) for i in range(tmp1.ndim))
+    part = tuple(slice(0, size) for size in tmp1.shape)
     _assert_close(tmp1, tmp2[part], 1e-15)
     a = a.astype(np.float32)
     tmp1 = rfftn(a, axes=axes)
     tmp2 = fftn(a, axes=axes)
-    part = tuple(slice(0, tmp1.shape[i]) for i in range(tmp1.ndim))
+    part = tuple(slice(0, size) for size in tmp1.shape)
     _assert_close(tmp1, tmp2[part], 5e-7)
 
 
