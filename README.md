@@ -64,6 +64,12 @@ This can be done using the command
 NOTE: compilation requires the appropriate compilers to be installed (see above)
 and can take a few minutes.
 
+On Windows, ducc0's explicit SIMD code is available via clang-cl (and not with
+the default MSVC compiler); in PowerShell:
+
+    $env:CMAKE_GENERATOR_TOOLSET = "ClangCL"
+    pip3 install --no-binary ducc0 --user ducc0
+
 Alternatively, a simple
 
     pip3 install --user ducc0
@@ -71,7 +77,7 @@ Alternatively, a simple
 will install a pre-compiled binary package, which makes the installation process
 much quicker and does not require any compilers to be installed on the system.
 
-On Linux and x86_64 hardware, the binary package will contain multiple variants of the
+On Linux and Windows with x86_64 hardware, the binary package will contain multiple variants of the
 library for different CPU feature sets, the best of which is loaded at import time.
 This will result in a much smaller performance gap compared to a self-compiled
 package. This multiarch approach will likely be extended to other CPU architectures
