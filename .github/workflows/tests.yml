@@ -177,13 +177,17 @@ jobs:
 
   test-multiarch:
     if: inputs.mode == 'multiarch' || inputs.mode == 'all'
-    name: ubuntu-26.04 / 3.11 / ${{ matrix.binding }} / multiarch
-    runs-on: ubuntu-26.04
+    name: ${{ matrix.os }} / 3.11 / ${{ matrix.binding }} / multiarch
+    runs-on: ${{ matrix.os }}
     env:
       DUCC0_OPTIMIZATION: multiarch-strip
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-26.04, windows-2025]
         binding: ${{ fromJSON(inputs.binding == 'both' && '["pybind11","nanobind"]' || format('["{0}"]', inputs.binding)) }}
 
     steps:
@@ -196,8 +200,7 @@ jobs:
         run: python -m pip install --user --upgrade pytest numpy scipy
 
       - name: Build and install
-        shell: bash
-        run: ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --user .
+        run: ${{ matrix.os == 'windows-2025' && 'CMAKE_GENERATOR_TOOLSET=ClangCL' || '' }} ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --user .
 
       - name: Verify binding
         run: python -c "import ducc0; assert ducc0.__wrapper__ == '${{ matrix.binding }}'; print(ducc0.__wrapper__)"
