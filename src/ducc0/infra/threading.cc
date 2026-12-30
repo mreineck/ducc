@@ -365,6 +365,10 @@ class ducc_thread_pool: public thread_pool
       overflow_work_.push(std::move(work));
       }
 
+    //virtual
+    double region_cost_ns(size_t nthreads) const
+      { return (nthreads<=1) ? 0. : 7500.+1000.*double(nthreads); }
+
     void shutdown()
       {
       lock_t lock(mut_);
@@ -428,6 +432,9 @@ class ducc_pseudo_thread_pool: public thread_pool
     //virtual
     void submit(std::function<void()> work)
       { work(); }
+    //virtual
+    double region_cost_ns(size_t /*nthreads*/) const
+      { return 0; }
   };
 
 // return a pointer to a singleton thread_pool, which is always available
