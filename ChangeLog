@@ -65,6 +65,15 @@
     mode-coupling matrices introduced in 0.42.0 is now used by
     ducc0.misc.experimental.coupling_matrix_rect();
     coupling_matrix_rect_new() has been removed.
+  - new function ducc0.misc.experimental.coupling_matrix_rect_lewis()
+    (contributed by Antony Lewis), which has an identical interface to
+    coupling_matrix_rect(), but computes the matrices
+    using a recursion relation between neighbouring matrix elements instead of
+    sums over Wigner 3j symbols. The number of operations for exact matrices
+    is O(lmax^2) instead of O(lmax^3). For lmax=4000 this is faster by a factor
+    of roughly 50 for 00 matrices, and of more than 100 for 02, ++ and --.
+  - coupling_matrix_rect() no longer reads out of bounds if l_exact>=0 and
+    l_toeplitz<0, but raises an exception.
 
 0.42.0:
 - general:

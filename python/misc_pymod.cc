@@ -1439,6 +1439,70 @@ Returns
 numpy.ndarray((nmat, 11max+1, l2max+1), dtype=np.float32 or np.float64)
     The coupling matrices. Identical to `res`.
 )""";
+template<typename Tout> static NpArr Py2_coupling_matrix_rect_lewis
+  (const CNpArr &spec_, const vector<int> &optype, const NpArr &mat_,
+   size_t nthreads, int l_exact, int l_toeplitz, int dl_band)
+  {
+  auto spec = to_cmav<double,2>(spec_);
+  auto mat = to_vmav<Tout,3>(mat_);
+  {
+  py::gil_scoped_release release;
+  coupling_matrix_rect_lewis<Tout>(spec, mat, optype,
+    l_exact, l_toeplitz, dl_band, nthreads);
+  }
+  return mat_;
+  }
+NpArr Py_coupling_matrix_rect_lewis
+  (const CNpArr &spec, const vector<int> &optype, const NpArr &mat,
+   size_t nthreads, int l_exact, int l_toeplitz, int dl_band)
+  {
+  return isPyarr<float>(mat) ?
+    Py2_coupling_matrix_rect_lewis<float >(spec, optype, mat, nthreads, l_exact, l_toeplitz, dl_band) :
+    Py2_coupling_matrix_rect_lewis<double>(spec, optype, mat, nthreads, l_exact, l_toeplitz, dl_band);
+  }
+constexpr const char *Py_coupling_matrix_rect_lewis_DS = R"""(
+This is similar to pspy's calc_coupling_spin0and2() method, with the following
+differences:
+
+- the l values in the output matrix start at 0
+- the input power spectra are multiplied by (2*l+1)/(4*pi)
+- the computation can be carried out for several power spectra
+  at the same time.
+- it is possible to specify for every input spectrum which type it is
+  and which output should be computed from it
+- the matrices are computed with a recursion in l1 and l2, which only needs
+  O(lmax^2) operations. Since this is fast, there is usually no need for the
+  Toeplitz approximation.
+
+Parameters
+----------
+spec : numpy.ndarray((nspec, lmax_spec+1), dtype=np.float64)
+    the input spectra
+optype : tuple of int, length nspec
+    operation type to carry out for every input spectrum
+        | 0: spectrum is of type 00, append a 00 coupling matrix to the output
+        | 1: spectrum is of type 02 or 20, append a 02 or 20 (which is the same) coupling matrix to the output
+        | 2: spectrum is of type 22, append a ++ coupling matrix to the output
+        | 3: spectrum is of type 22, append a -- coupling matrix to the output
+        | 4: spectrum is of type 22, append a ++ and a -- coupling matrix to the output
+res : numpy.ndarray((nmat, lmax1+1, lmax2+1), dtype=np.float32 or np.float64)
+    Array to store the output into.
+nthreads : int
+    the number of threads to use for the calculations.
+l_exact : int
+    corresponding to l_exact in Louis et al. 2020.
+    If negative, the full matrices are computed accurately.
+l_toeplitz : int
+    corresponding to l_toeplitz in Louis et al. 2020. Ignored if l_exact<0.
+dl_band : int
+    corresponding to delta_l_band in Louis et al. 2020. Ignored if l_exact<0.
+
+
+Returns
+-------
+numpy.ndarray((nmat, 11max+1, l2max+1), dtype=np.float32 or np.float64)
+    The coupling matrices. Identical to `res`.
+)""";
 
 static py::tuple Py_wigner3j_int(int l2, int l3, int m2, int m3)
   {
@@ -1850,6 +1914,9 @@ void add_misc(py::module_ &msup)
   m.def("wigner3j_int", Py_wigner3j_int, Py_wigner3j_int_DS, "l2"_a, "l3"_a, "m2"_a, "m3"_a);
 
   m2.def("coupling_matrix_rect", Py_coupling_matrix_rect, Py_coupling_matrix_rect_DS,
+    "spec"_a, "optype"_a, "res"_a, "nthreads"_a=1, "l_exact"_a=-1,
+    "l_toeplitz"_a=-1, "dl_band"_a=-1);
+  m2.def("coupling_matrix_rect_lewis", Py_coupling_matrix_rect, Py_coupling_matrix_rect_lewis_DS,
     "spec"_a, "optype"_a, "res"_a, "nthreads"_a=1, "l_exact"_a=-1,
     "l_toeplitz"_a=-1, "dl_band"_a=-1);
 
