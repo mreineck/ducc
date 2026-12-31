@@ -75,6 +75,7 @@
   - coupling_matrix_rect() no longer reads out of bounds if l_exact>=0 and
     l_toeplitz<0, but raises an exception.
 
+
 0.42.0:
 - general:
   - Support for multiarch compilation on x86_64 platforms, resulting

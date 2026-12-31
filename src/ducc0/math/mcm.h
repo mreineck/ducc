@@ -370,8 +370,6 @@ template<McmKind kind> void mcm_direct_row(int el1, int el2max,
   {
   using Tsimd = native_simd<double>;
   constexpr int vlen = int(Tsimd::size());
-  constexpr size_t opmask = (kind==McmKind::k00) ? 1 : ((kind==McmKind::k02) ? 2 : 12);
-  constexpr size_t idx = (kind==McmKind::k00) ? 0 : ((kind==McmKind::k02) ? 1 : 2);
 
   // larger l2 are zero
   el2max = int(min(size_t(el2max), size_t(el1)+lmax_spec));
@@ -380,6 +378,8 @@ template<McmKind kind> void mcm_direct_row(int el1, int el2max,
   nthreads = min(nthreads, 1+size_t(el2max-el1)*size_t(el1)/100000);
   execDynamic(size_t((el2max-el1)/vlen+1), nthreads, 16, [&](Scheduler &sched)
     {
+    constexpr size_t opmask = (kind==McmKind::k00) ? 1 : ((kind==McmKind::k02) ? 2 : 12);
+    constexpr size_t idx = (kind==McmKind::k00) ? 0 : ((kind==McmKind::k02) ? 1 : 2);
     Wigner3j_direct<Tsimd> w3j(wtables);
     while (auto rng=sched.getNext()) for (auto i=rng.lo; i<rng.hi; ++i)
       {
