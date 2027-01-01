@@ -80,9 +80,9 @@ jobs:
       - name: updgrade
         run: |
           sudo apt update
-          sudo apt install -y gcc-16 g++-16
-          echo "CC=gcc-16" >> "$GITHUB_ENV"
-          echo "CXX=g++-16" >> "$GITHUB_ENV"
+          sudo apt install -y gcc-14 g++-14
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
 
       - name: Install GCC 12
         if: matrix.platform.compiler == 'gcc-12'
