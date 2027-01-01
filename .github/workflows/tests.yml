@@ -93,7 +93,6 @@ jobs:
           sudo apt-key add GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB
           sudo add-apt-repository "deb https://apt.repos.intel.com/oneapi all main"
           sudo apt update
-#          sudo apt install intel-oneapi-compiler-dpcpp-cpp
           sudo apt install intel-oneapi-compiler-dpcpp-cpp-2026.0
 
       - name: Build and install
