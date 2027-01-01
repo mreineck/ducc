@@ -154,7 +154,7 @@ jobs:
       - name: Build and install
         if: matrix.platform.compiler != 'intel' && matrix.platform.compiler != 'clang'
         shell: bash
-        run: ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --user .
+        run: ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --user -v .
 
       - name: Build and install with Intel compiler
         if: matrix.platform.compiler == 'intel'
@@ -162,14 +162,14 @@ jobs:
         run: |
           source /opt/intel/oneapi/setvars.sh intel64
           echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
-          ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} CC=icx CXX=icpx python -m pip install --user .
+          ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} CC=icx CXX=icpx python -m pip install --user -v .
 
       - name: Build and install with Clang
         if: matrix.platform.compiler == 'clang'
         shell: bash
         run: |
           clang --version
-          ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} CC=clang CXX=clang++ python -m pip install --user .
+          ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} CC=clang CXX=clang++ python -m pip install --user -v .
 
       - name: Verify binding
         run: python -c "import ducc0; assert ducc0.__wrapper__ == '${{ matrix.binding }}'; print(ducc0.__wrapper__)"
@@ -220,7 +220,7 @@ jobs:
         run: python -m pip install --user --upgrade pytest numpy scipy
 
       - name: Build and install
-        run: ${{ runner.os == 'Windows' && 'CMAKE_GENERATOR_TOOLSET=ClangCL' || '' }} ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --user .
+        run: ${{ runner.os == 'Windows' && 'CMAKE_GENERATOR_TOOLSET=ClangCL' || '' }} ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --user -v .
 
       - name: Verify binding
         run: python -c "import ducc0; assert ducc0.__wrapper__ == '${{ matrix.binding }}'; print(ducc0.__wrapper__)"
@@ -329,7 +329,7 @@ jobs:
               python -c "import struct; assert struct.calcsize(\"P\") == 4; print(\"pointer bits:\", struct.calcsize(\"P\")*8)"
               g++ --version
               DUCC0_CFLAGS="-march=i686 -msse2 -mfpmath=sse" \
-                ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --no-build-isolation .
+                ${{ matrix.binding == 'nanobind' && 'DUCC0_USE_NANOBIND=1' || '' }} python -m pip install --no-build-isolation -v .
               python -c "import ducc0; assert ducc0.__wrapper__ == \"${{ matrix.binding }}\"; print(ducc0.__wrapper__)"
               python -m pytest python/test -x
             '
