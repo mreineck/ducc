@@ -27,7 +27,7 @@
  *  Algorithm implemented according to Schulten & Gordon:
  *  J. Math. Phys. 16, p. 10 (1975)
  *
- *  Copyright (C) 2009-2023 Max-Planck-Society
+ *  Copyright (C) 2009-2027 Max-Planck-Society
  *  \author Martin Reinecke
  */
 
@@ -234,7 +234,16 @@ template<size_t bufsize> void wigner3j_internal_block
 
   while(true)
     {
+    // We gain a little bit of performance compared to the scalar version
+    // by computing coefficients using SIMD instructions.
+    // However, there seems to be a problem with some Intel oneAPI
+    // compilers (starting from 2025.0), where computing the
+    // coefficients beyond the usefuf range seems to leak NaNs into the 
+    // parts of the buffer that should be well defined. 
     // prepare buffers
+#if 0
+    // In principle this variant should be OK, even though it can produce
+    // NaNs in some parts of the buffers; these will not be used later on.
     for (size_t m=0; m<nvec; ++m)
       {
       auto l1v = double(l1min+i+1)+l1ladder.v[m];
@@ -244,7 +253,30 @@ template<size_t bufsize> void wigner3j_internal_block
       c1v.v[m] = (2.*l1v-1.)*(pre2-(l1sq-l1v)*m3mm2) * tmp1;
       c2v.v[m] = l1v*tmp1;
       }
-
+#else
+    // Extra careful version avoiding NaNs
+//    if (min(ncoef, i+1+int(bufsize))==ncoef) // not a full buffer
+    if (i+1+int(bufsize)>ncoef) // not a full buffer
+      for (size_t m=0; i+1+m<ncoef; ++m)
+        {
+        auto l1 = double(l1min+i+1)+m;
+        auto l1sq = l1*l1;
+        newfacv.s[m] = sqrt((l1sq-l2ml3sq)*(pre1-l1sq)*(l1sq-m1sq));
+        auto tmp1 =  1./((l1-1.)*newfacv.s[m]);
+        c1v.s[m] = (2.*l1-1.)*(pre2-(l1sq-l1)*m3mm2) * tmp1;
+        c2v.s[m] = l1*tmp1;
+        }
+    else // full buffer; we can use full SIMD
+      for (size_t m=0; m<nvec; ++m)
+        {
+        auto l1v = double(l1min+i+1)+l1ladder.v[m];
+        auto l1sq = l1v*l1v;
+        newfacv.v[m] = sqrt((l1sq-l2ml3sq)*(pre1-l1sq)*(l1sq-m1sq));
+        auto tmp1 = native_simd<double>(1.)/((l1v-1.)*newfacv.v[m]);
+        c1v.v[m] = (2.*l1v-1.)*(pre2-(l1sq-l1v)*m3mm2) * tmp1;
+        c2v.v[m] = l1v*tmp1;
+        }
+#endif
     int ilim = min(ncoef, i+1+int(bufsize));
     int vidx=0;
     while(i+1<ilim)
